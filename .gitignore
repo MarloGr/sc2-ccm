@@ -1,0 +1,6 @@
+__pycache__/
+/target/
+/packaging/src/
+/packaging/pkg/
+/packaging/*.tar.gz
+/packaging/*.pkg.tar.*

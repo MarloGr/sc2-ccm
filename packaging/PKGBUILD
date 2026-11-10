@@ -1,0 +1,36 @@
+pkgname=sc2ccm
+pkgver=1.0.1
+pkgrel=3
+pkgdesc='Unofficial Linux implementation of the SC2 Custom Campaign Manager'
+arch=('x86_64' 'aarch64')
+url='https://github.com/MarloGr/sc2-ccm'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'fzf>=0.63.0')
+makedepends=('cargo')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('3fb3f9454dc3f3d452cda3ed40fb4ab2d9171fd680bfc63731859df3d7c61a59')
+
+prepare() {
+  cd "$srcdir/$pkgname-$pkgver"
+  find src tests -type f -name '*.rs' -exec touch -- {} +
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo build --release --frozen --target-dir target
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo test --release --frozen --target-dir target
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 target/release/sc2ccm "$pkgdir/usr/bin/sc2ccm"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSE.upstream "$pkgdir/usr/share/licenses/$pkgname/LICENSE.upstream"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/ccm-behavior.md "$pkgdir/usr/share/doc/$pkgname/ccm-behavior.md"
+}

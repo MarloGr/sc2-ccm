@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+cd "$(dirname "$0")/.."
+version=$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml)
+name="sc2ccm-$version"
+archive="packaging/$name.tar.gz"
+temporary_archive=$(mktemp "$archive.XXXXXX")
+trap 'rm -f -- "$temporary_archive"' EXIT
+
+tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  --mode='a=r,u+w,a+X' \
+  --transform="s,^,$name/," -cf - \
+  Cargo.toml Cargo.lock src tests docs/ccm-behavior.md README.md LICENSE LICENSE.upstream \
+  | gzip -n > "$temporary_archive"
+chmod 644 "$temporary_archive"
+mv -- "$temporary_archive" "$archive"
+checksum=$(sha256sum "$archive")
+checksum=${checksum%% *}
+sed -i -e "s/^pkgver=.*/pkgver=$version/" \
+  -e "s/^sha256sums=.*/sha256sums=('$checksum')/" packaging/PKGBUILD
+(cd packaging && makepkg --printsrcinfo > .SRCINFO)
+printf '%s\n' "$archive"
