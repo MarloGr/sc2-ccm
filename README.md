@@ -5,14 +5,14 @@ only. Independent of the official CCM; no Wine or .NET needed by this tool.
 
 ```sh
 sc2ccm list
-sc2ccm apply /path/to/mod.zip wol
+sc2ccm apply wol /path/to/mod.zip
 sc2ccm reset wol
 sc2ccm dir
 sc2ccm dir '/path/to/StarCraft II'
 sc2ccm -h
 ```
 
-Campaigns: `wol`, `hots`, `lotv`, `nco`. `apply ZIP CAMPAIGN` replaces the selected
+Campaigns: `wol`, `hots`, `lotv`, `nco`. `apply CAMPAIGN ZIP` replaces the selected
 campaign's loose map overrides. `reset CAMPAIGN` removes them, exposing Blizzard's
 bundled maps again. Close SC2 before applying or resetting.
 

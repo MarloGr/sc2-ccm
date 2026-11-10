@@ -160,7 +160,7 @@ class CampaignTests(unittest.TestCase):
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': self.tmp.name}):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(main(['dir', str(self.root)]), 0)
-                self.assertEqual(main(['apply', str(self.archive()), 'wol']), 0)
+                self.assertEqual(main(['apply', 'wol', str(self.archive())]), 0)
                 self.assertEqual(main(['list']), 0)
                 self.assertIn('Test wol 1.2', out.getvalue())
                 self.assertEqual(locations.resolve(), self.root)
