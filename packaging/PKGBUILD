@@ -1,6 +1,6 @@
 # Local source package. Run ../scripts/prepare-package from this directory first.
 # Before an AUR release, set url and change source to the published release tarball.
-pkgname=sc2-campaigns
+pkgname=sc2ccm
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Native Linux CLI for StarCraft II custom campaign ZIPs'
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('python')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('9d272aa398cf18f526ec4787bf24c7e126b43256d1916edd6ae1ad14fb8ba680')
+sha256sums=('6b49520f052ad323cf5332118b5a7c419fe54545af8ae972be2754dfc2e21d43')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

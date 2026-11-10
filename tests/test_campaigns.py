@@ -1,6 +1,6 @@
+import fcntl
 import contextlib
 import io
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -8,9 +8,9 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from sc2_campaigns.core import Error, Manager, atomic_json
-from sc2_campaigns.__main__ import main
-from sc2_campaigns import locations
+from sc2ccm.core import Error, Manager
+from sc2ccm.__main__ import main
+from sc2ccm import locations
 
 
 class CampaignTests(unittest.TestCase):
@@ -35,11 +35,10 @@ class CampaignTests(unittest.TestCase):
     def test_lifecycle_all_campaigns_and_isolation(self):
         for campaign in ('wol', 'hots', 'lotv', 'nco'):
             self.m.apply(self.archive(campaign, name=f'{campaign}.zip'), campaign)
-        self.assertEqual([r['status'] for r in self.m.status()], ['modded'] * 4)
+        self.assertTrue(all('Test ' in title for _, title in self.m.list()))
         for campaign in ('wol', 'hots', 'lotv', 'nco'):
             self.m.reset(campaign)
-            rows = {r['campaign']: r for r in self.m.status()}
-            self.assertEqual(rows[campaign]['status'], 'default')
+            self.assertEqual(dict(self.m.list())[campaign], 'Default')
             self.assertFalse((self.m.target(campaign) / 'mission.SC2Map').exists())
         self.assertTrue((self.root / 'StarCraft II.exe').exists())
 
@@ -60,17 +59,13 @@ class CampaignTests(unittest.TestCase):
         self.assertFalse((self.m.base / 'voidprologue/prologue.SC2Map').exists())
         self.assertFalse((self.m.base / 'swarm/evolution/evolve.SC2Map').exists())
 
-    def test_dependencies_file_directory_and_shared_conflict(self):
+    def test_dependencies_and_shared_reset(self):
         self.m.apply(self.archive(extra={'deps/shared.SC2Mod': 'one', 'other.SC2Mod/data': 'two'}), 'wol')
         self.assertEqual((self.m.mods / 'shared.SC2Mod').read_text(), 'one')
         self.assertFalse((self.m.base / 'deps/shared.SC2Mod').exists())
-        with self.assertRaisesRegex(Error, 'conflicts'):
-            self.m.apply(self.archive('hots', {'shared.SC2Mod': 'different'}), 'hots')
-        self.assertEqual(self.m.status()[1]['status'], 'default')
-        self.m.apply(self.archive('hots', {'shared.SC2Mod': 'one'}), 'hots')
         self.m.reset('wol')
         self.assertTrue((self.m.mods / 'shared.SC2Mod').exists())
-        self.assertEqual(self.m.status()[1]['status'], 'modded')
+        self.assertEqual((self.m.mods / 'other.SC2Mod/data').read_text(), 'two')
 
     def test_dependency_switch_file_to_directory(self):
         self.m.apply(self.archive(extra={'same.SC2Mod': 'file'}), 'wol')
@@ -112,9 +107,9 @@ class CampaignTests(unittest.TestCase):
         target.mkdir(parents=True)
         (target / 'metadata.txt').write_text('title=Existing CCM\ncampaign=LotV\n')
         (self.m.base / 'loose.SC2Map').write_text('unknown')
-        rows = self.m.status()
-        self.assertEqual(rows[0]['status'], 'unknown')
-        self.assertEqual(rows[2]['title'], 'Existing CCM')
+        rows = dict(self.m.list())
+        self.assertEqual(rows['wol'], 'Unknown loose overrides')
+        self.assertEqual(rows['lotv'], 'Existing CCM')
         self.m.reset('wol')
         self.assertTrue((target / 'metadata.txt').is_file())
 
@@ -123,32 +118,26 @@ class CampaignTests(unittest.TestCase):
         original = Path.replace
         fired = False
 
-        def fail_manifest(path, dst):
+        def fail_dependency(path, dst):
             nonlocal fired
-            if path.name == 'manifest.json' and not fired:
+            if path.name == 'dep.SC2Mod' and dst.parent == self.m.mods and not fired:
                 fired = True
                 raise OSError('injected failure')
             return original(path, dst)
 
-        with patch.object(Path, 'replace', fail_manifest), self.assertRaisesRegex(OSError, 'injected'):
+        with patch.object(Path, 'replace', fail_dependency), self.assertRaisesRegex(OSError, 'injected'):
             self.m.apply(self.archive(extra={'dep.SC2Mod': 'new', 'new.SC2Map': 'new'}, name='second.zip'), 'wol')
         self.assertEqual((self.m.mods / 'dep.SC2Mod').read_text(), 'old')
         self.assertFalse((self.m.base / 'new.SC2Map').exists())
-        self.assertEqual(self.m.status()[0]['status'], 'modded')
+        self.assertEqual(dict(self.m.list())['wol'], 'Test wol 1.2')
 
-    def test_recover_interrupted_transaction(self):
+    def test_lock_prevents_concurrent_changes(self):
         self.m.apply(self.archive(), 'wol')
-        backup = self.m.state / 'backup'
-        backup.mkdir()
-        path = self.m.base / 'mission.SC2Map'
-        path.replace(backup / '0')
-        path.write_text('partial replacement')
-        atomic_json(self.m.state / 'journal.json', [{'path': 'Maps/Campaign/mission.SC2Map', 'index': 0, 'existed': True}])
-        with self.assertRaisesRegex(Error, 'Interrupted'):
-            self.m.status()
-        with self.m.locked():
-            self.assertEqual(path.read_text(), 'new mission')
-        self.assertFalse((self.m.state / 'journal.json').exists())
+        with (self.m.state / 'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(Error, 'Another sc2ccm'):
+                self.m.reset('wol')
+        self.assertEqual(dict(self.m.list())['wol'], 'Test wol 1.2')
 
     def test_destination_symlink_rejected(self):
         self.m.base.mkdir(parents=True)
@@ -168,16 +157,20 @@ class CampaignTests(unittest.TestCase):
         self.assertFalse((self.root / 'Maps').exists())
 
     def test_cli_and_persisted_location(self):
-        with patch.dict(os.environ, {'XDG_CONFIG_HOME': self.tmp.name, 'SC2_DIR': ''}):
+        with patch.dict(os.environ, {'XDG_CONFIG_HOME': self.tmp.name}):
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(main(['config', '--sc2-dir', str(self.root)]), 0)
+                self.assertEqual(main(['dir', str(self.root)]), 0)
                 self.assertEqual(main(['apply', str(self.archive()), 'wol']), 0)
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(main(['status', '--json']), 0)
-                self.assertEqual(json.loads(out.getvalue())['campaigns'][0]['status'], 'modded')
-            self.assertEqual(locations.saved_location(), self.root)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(main(['--sc2-dir', str(self.root), 'reset', 'wol']), 0)
+                self.assertEqual(main(['list']), 0)
+                self.assertIn('Test wol 1.2', out.getvalue())
+                self.assertEqual(locations.resolve(), self.root)
+                self.assertEqual(main(['dir']), 0)
+                self.assertEqual(main(['reset', 'wol']), 0)
+            self.assertEqual(dict(self.m.list())['wol'], 'Default')
+            with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as exit:
+                main(['-h'])
+            self.assertEqual(exit.exception.code, 0)
+            self.assertIn('{list,apply,reset,dir}', out.getvalue())
 
     def test_discovery_and_ambiguous_installations(self):
         home = Path(self.tmp.name) / 'home'
@@ -186,7 +179,7 @@ class CampaignTests(unittest.TestCase):
             install.mkdir(parents=True)
             (install / 'StarCraft II.exe').touch()
         self.assertEqual(len(locations.discover(home)), 2)
-        with patch('sc2_campaigns.locations.discover', return_value=locations.discover(home)), patch('sc2_campaigns.locations.saved_location', return_value=None), patch.dict(os.environ, {'SC2_DIR': ''}):
+        with patch('sc2ccm.locations.discover', return_value=locations.discover(home)), patch.dict(os.environ, {'XDG_CONFIG_HOME': str(home)}):
             with self.assertRaisesRegex(Error, 'Multiple'):
                 locations.resolve()
 

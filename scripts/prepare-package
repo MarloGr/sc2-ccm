@@ -9,11 +9,11 @@ import tomllib
 
 root = Path(__file__).resolve().parents[1]
 version = tomllib.loads((root / 'pyproject.toml').read_text())['project']['version']
-name = f'sc2-campaigns-{version}'
+name = f'sc2ccm-{version}'
 archive = root / 'packaging' / f'{name}.tar.gz'
 # Include only intended source paths, never local game data or .git.
 with tarfile.open(archive, 'w:gz') as tar:
-    for relative in ['sc2_campaigns', 'tests', 'docs', 'README.md', 'LICENSE', 'LICENSE.upstream', 'pyproject.toml']:
+    for relative in ['sc2ccm', 'tests', 'docs', 'README.md', 'LICENSE', 'LICENSE.upstream', 'pyproject.toml']:
         for path in sorted((root / relative).rglob('*')) if (root / relative).is_dir() else [root / relative]:
             if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
                 tar.add(path, arcname=f'{name}/{path.relative_to(root)}', recursive=False)

@@ -28,18 +28,18 @@ include the LotV prologue logic found in `Form1.cs`.
   LotV restore clears both `void` and the sibling `voidprologue`. Shared dependencies
   remain in `Mods`. Blizzard's bundled campaign maps are not rewritten.
 
-This implementation replaces WinForms, Windows registry discovery, library
-management, updater, downloads, and mod deletion with a small native CLI. It
-extracts to temporary staging rather than maintaining a duplicate mod library.
-It uses filesystem discovery/manual configuration, validates ZIP paths, refuses
-ambiguous metadata, preserves unrelated campaigns, fully clears HotS evolution
-when switching, handles errors with rollback, and labels unmanaged overrides
-without metadata as unknown. It retains LotV's nested prologue copy as well as
-the sibling copy for compatibility with upstream layout.
+This implementation replaces WinForms and the updater with four CLI commands:
+`list`, `apply`, `reset`, and `dir`. It stages ZIP contents temporarily instead of
+keeping a mod library. It retains campaign placement and shared dependency behavior,
+including LotV's nested and sibling prologue copies. It fully clears HotS evolution
+when switching and labels overrides without metadata as unknown.
 
-Validation includes fake-install lifecycle tests for all four campaigns, rollback
-and interrupted-operation recovery, unsafe ZIP and destination-link rejection,
-shared dependency conflicts, metadata from preexisting CCM installs, case-insensitive
-path lookup, and configuration/discovery. The user's Revolution Overdrive ZIP is
-also exercised against a disposable installation. No live game files are modified
-by these tests, and this does not constitute in-game validation.
+The core validates ZIP paths and destination links, serializes changes with a lock,
+and retains originals until file replacement succeeds. There is no persistent
+journal or dependency ownership tracking. Ordinary failures roll back; forced
+termination requires manual recovery from the temporary backup directory.
+
+Tests use disposable installations and cover all four campaigns, isolation,
+dependencies, rollback, locking, invalid ZIPs, preexisting CCM metadata, path case,
+and install location discovery/configuration. Revolution Overdrive is also tested
+against a disposable installation; live campaign files are only read.

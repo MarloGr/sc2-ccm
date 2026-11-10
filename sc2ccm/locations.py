@@ -1,11 +1,11 @@
 """Bounded discovery of common Wine/Proton installations and XDG config."""
 import os
 from pathlib import Path
-from .core import Error, atomic_json, child
+from .core import Error, child
 
 
 def config_path():
-    return Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'sc2-campaigns' / 'config.json'
+    return Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'sc2ccm' / 'dir'
 
 
 def validate(value):
@@ -43,39 +43,21 @@ def discover(home=None):
     return sorted(candidates)
 
 
-def saved_location():
-    import json
+def resolve():
     p = config_path()
-    if not p.exists():
-        return None
-    try:
-        value = json.loads(p.read_text())['sc2_dir']
-        if not isinstance(value, str):
-            raise ValueError('sc2_dir must be a string')
-        return validate(value)
-    except (KeyError, ValueError) as e:
-        raise Error(f'Invalid config {p}: {e}') from e
-
-
-def resolve(override=None):
-    if override:
-        return validate(override)
-    if os.environ.get('SC2_DIR'):
-        return validate(os.environ['SC2_DIR'])
-    saved = saved_location()
-    if saved:
-        return saved
+    if p.exists():
+        return validate(p.read_text().strip())
     found = discover()
     if len(found) == 1:
         return found[0]
     if found:
-        raise Error('Multiple SC2 installations found; select one with config --sc2-dir PATH:\n' + '\n'.join(map(str, found)))
-    raise Error('No SC2 installation found. Run sc2-campaigns config --sc2-dir PATH.')
+        raise Error('Multiple SC2 installations found. Select one with sc2ccm dir PATH:\n' + '\n'.join(map(str, found)))
+    raise Error('No SC2 installation found. Run sc2ccm dir PATH.')
 
 
 def save(value):
     location = validate(value)
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json(p, {'sc2_dir': str(location)})
+    p.write_text(str(location) + '\n')
     return location

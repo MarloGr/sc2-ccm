@@ -1,111 +1,64 @@
-# sc2-campaigns
+# sc2ccm
 
-A standalone Linux command-line tool for StarCraft II campaign mods. Apply a CCM
-ZIP, see the mod active on each campaign, or reset a campaign to Blizzard's maps.
-The campaign names are `wol`, `hots`, `lotv`, and `nco`.
-
-Requires Python 3.10+ at runtime. No Wine, .NET, original CCM installation, or
-Python third-party runtime dependencies are required by the tool. Running SC2
-itself on Linux still requires your existing game setup.
-
-## Run from this checkout
+A small Linux CLI for StarCraft II custom campaigns. Python 3.10+, standard library
+only. Independent of the official CCM; no Wine or .NET needed by this tool.
 
 ```sh
-python -m sc2_campaigns config --discover
-python -m sc2_campaigns config --sc2-dir '/path/to/StarCraft II'
-python -m sc2_campaigns status
-python -m sc2_campaigns apply '/path/to/mod.zip' wol
-python -m sc2_campaigns reset wol
+sc2ccm list
+sc2ccm apply /path/to/mod.zip wol
+sc2ccm reset wol
+sc2ccm dir
+sc2ccm dir '/path/to/StarCraft II'
+sc2ccm -h
 ```
 
-After installing the package, replace `python -m sc2_campaigns` with
-`sc2-campaigns`. Close SC2 before applying or resetting campaigns.
+Campaigns: `wol`, `hots`, `lotv`, `nco`. `apply ZIP CAMPAIGN` replaces the selected
+campaign's loose map overrides. `reset CAMPAIGN` removes them, exposing Blizzard's
+bundled maps again. Close SC2 before applying or resetting.
 
-`config --discover` lists candidates without saving. Automatic discovery searches
-common Wine, Lutris, Bottles, and Steam Proton prefixes under your home directory,
-including `~/Games/*`, as well as `$WINEPREFIX`. Custom Steam libraries and game
-folders outside these locations should be set manually. If multiple installations
-are found, select one explicitly.
+`list` reads the active metadata, including mods installed by the original CCM.
+Overrides without metadata appear as `Unknown loose overrides`.
 
-Location precedence is `--sc2-dir PATH`, then `$SC2_DIR`, then the saved location,
-then automatic discovery. Configuration is stored in
-`$XDG_CONFIG_HOME/sc2-campaigns/config.json` (default `~/.config/sc2-campaigns/config.json`).
-A saved location is validated each time; a missing installation produces an error.
-Every command accepts a temporary override:
+`dir` shows the saved or automatically discovered install folder. `dir PATH` saves
+the folder containing `StarCraft II.exe` in `~/.config/sc2ccm/dir` (or under
+`$XDG_CONFIG_HOME`). Discovery checks common Wine, Lutris, Bottles, and Steam Proton
+locations, including `~/Games/*` and `$WINEPREFIX`. If it finds multiple installs,
+it lists them so you can select one with `dir PATH`.
 
-```sh
-sc2-campaigns status --sc2-dir '/another/StarCraft II' --json
-```
+ZIPs need a CCM `metadata.txt` containing `title` and a matching `campaign`.
+Wrapper folders and packed/unpacked SC2 maps and dependencies are supported.
 
-## ZIP compatibility and reset behavior
-
-ZIPs must contain CCM `metadata.txt` with a `title` and matching `campaign`.
-Single wrapper directories, packed `.SC2Map` files, unpacked `.SC2Map` folders,
-and packed or unpacked `.SC2Mod` dependencies are supported. Metadata values may
-contain `=`. When there are several campaign metadata files, exactly one must
-match the selected campaign. Archives without metadata or with ambiguous matching
-metadata are rejected before changing active files.
-
-| Campaign | Active map location inside SC2 |
+| Campaign | Map overrides inside SC2 |
 | --- | --- |
 | `wol` | `Maps/Campaign/`, excluding the other campaign folders |
 | `hots` | `Maps/Campaign/swarm/`, including `evolution/` |
 | `lotv` | `Maps/Campaign/void/` and `Maps/Campaign/voidprologue/` |
 | `nco` | `Maps/Campaign/nova/` |
 
-Applying replaces the selected campaign's existing loose overrides. Reset removes
-those overrides, including mods previously installed by CCM. The original maps
-remain in Blizzard's game archives; no default map download or backup is needed.
-WoL operations preserve the other three campaigns and LotV prologue. Saves, banks,
-accounts, Blizzard archives, and `Maps/CustomCampaigns` are never targeted.
+Dependencies go into `Mods/` by basename. Like CCM, applying replaces dependencies
+with the same name; reset leaves shared dependencies in place. Saves, banks,
+Blizzard archives, and `Maps/CustomCampaigns` are not targeted.
 
-Dependencies are flattened into `Mods/`, as in CCM. Reset leaves these shared
-`.SC2Mod` dependencies in place. Applying can replace an existing dependency with
-the same name, including switching between a file and folder. The tool rejects
-incompatible versions needed by another campaign applied with this tool; it cannot
-infer dependency ownership for mods installed by another manager. Use one manager
-at a time.
+The implementation stages files, blocks concurrent changes, rejects unsafe ZIP
+paths and links, and rolls back ordinary failures. It has no mod library,
+dependency ownership database, or automatic recovery after a killed process.
+Temporary files and backups live under `.sc2ccm/` in the game folder; retain them
+for manual recovery if a process is killed during a change.
 
-`status` reads the live installed `metadata.txt` files, including existing CCM
-installs. Loose overrides without metadata are reported as `unknown`, rather than
-incorrectly claiming the campaign is default. Status identifies the installed mod;
-it does not verify every map's contents or whether SC2 can launch that mod.
+## Run or build locally
 
-Changes use a lock, staging, a journal, and temporary backups inside the game
-folder's `.sc2-campaigns/` directory. A normal failure rolls back automatically.
-After a killed process, the next `apply` or `reset` recovers the previous state
-before starting. Do not delete `.sc2-campaigns/` during an interrupted operation.
-ZIP path traversal, links, special files, case collisions, and writes through
-existing symlinks are rejected. This protects file placement; it does not audit
-mod content. Interrupted staging directories may be removed after recovery.
-
-## Local Arch package
-
-The packaging is prepared for a future AUR release; nothing is published and there
-is no remote configured. Create a local source archive, checksum, and `.SRCINFO`:
+From this checkout, use `python -m sc2ccm` in place of `sc2ccm`.
 
 ```sh
+python -m unittest discover -s tests -v
 ./scripts/prepare-package
 cd packaging
 makepkg -s
 ```
 
-`makepkg -s` needs the usual Arch build tools and installs declared build
-dependencies if missing. It runs the tests and creates a local `.pkg.tar.zst`.
-Install it yourself with `sudo pacman -U ./sc2-campaigns-*.pkg.tar.zst` when desired.
+This creates a local Arch package. Install it with
+`sudo pacman -U ./sc2ccm-*.pkg.tar.zst` when desired. Before a future AUR submission,
+set the project URL and replace the local source archive in `PKGBUILD` with a
+hosted release URL and checksum. Nothing is published by these commands.
 
-Before a future AUR submission, assign a project URL, host a versioned source
-archive, and replace the local `source` entry with that URL and its checksum.
-The current PKGBUILD intentionally uses a local archive so it builds without
-publishing the project. Do not submit this local-source recipe as-is.
-
-## Development
-
-```sh
-python -m unittest discover -s tests -v
-```
-
-Tests use disposable fake installations. See [the behavior notes](docs/ccm-behavior.md)
-for the upstream reference, file placement rules, and deliberate differences.
-This is an independent CLI; it is not the official CCM. Original attribution and
-permission notice are retained in `LICENSE.upstream`.
+See [CCM behavior notes](docs/ccm-behavior.md) and `LICENSE.upstream` for attribution.
