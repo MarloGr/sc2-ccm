@@ -1,0 +1,15 @@
+pkgbase = sc2-campaigns
+	pkgdesc = Native Linux CLI for StarCraft II custom campaign ZIPs
+	pkgver = 0.1.0
+	pkgrel = 1
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-setuptools
+	makedepends = python-wheel
+	depends = python
+	source = sc2-campaigns-0.1.0.tar.gz
+	sha256sums = 9d272aa398cf18f526ec4787bf24c7e126b43256d1916edd6ae1ad14fb8ba680
+
+pkgname = sc2-campaigns
