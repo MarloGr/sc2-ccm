@@ -2,7 +2,7 @@
 # Before an AUR release, set url and change source to the published release tarball.
 pkgname=sc2ccm
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Native Linux CLI for StarCraft II custom campaign ZIPs'
 arch=('any')
 url=''
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('python')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('bb84d095ea8c133d5a9f22858f17d7e690879e67fccdef016ed11cf9628c4c60')
+sha256sums=('4c99f5710556dd392e008fdc92cee4a6ff7be618441e65db3505db8cfc3654aa')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

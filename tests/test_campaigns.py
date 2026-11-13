@@ -35,10 +35,10 @@ class CampaignTests(unittest.TestCase):
     def test_lifecycle_all_campaigns_and_isolation(self):
         for campaign in ('wol', 'hots', 'lotv', 'nco'):
             self.m.apply(self.archive(campaign, name=f'{campaign}.zip'), campaign)
-        self.assertTrue(all('Test ' in title for _, title in self.m.list()))
+        self.assertTrue(all('Test ' in info['title'] for _, info in self.m.list()))
         for campaign in ('wol', 'hots', 'lotv', 'nco'):
             self.m.reset(campaign)
-            self.assertEqual(dict(self.m.list())[campaign], 'Default')
+            self.assertEqual(dict(self.m.list())[campaign]['title'], 'Default')
             self.assertFalse((self.m.target(campaign) / 'mission.SC2Map').exists())
         self.assertTrue((self.root / 'StarCraft II.exe').exists())
 
@@ -108,8 +108,8 @@ class CampaignTests(unittest.TestCase):
         (target / 'metadata.txt').write_text('title=Existing CCM\ncampaign=LotV\n')
         (self.m.base / 'loose.SC2Map').write_text('unknown')
         rows = dict(self.m.list())
-        self.assertEqual(rows['wol'], 'Unknown loose overrides')
-        self.assertEqual(rows['lotv'], 'Existing CCM')
+        self.assertEqual(rows['wol']['title'], 'Unknown loose overrides')
+        self.assertEqual(rows['lotv']['title'], 'Existing CCM')
         self.m.reset('wol')
         self.assertTrue((target / 'metadata.txt').is_file())
 
@@ -129,7 +129,7 @@ class CampaignTests(unittest.TestCase):
             self.m.apply(self.archive(extra={'dep.SC2Mod': 'new', 'new.SC2Map': 'new'}, name='second.zip'), 'wol')
         self.assertEqual((self.m.mods / 'dep.SC2Mod').read_text(), 'old')
         self.assertFalse((self.m.base / 'new.SC2Map').exists())
-        self.assertEqual(dict(self.m.list())['wol'], 'Test wol 1.2')
+        self.assertEqual(dict(self.m.list())['wol']['title'], 'Test wol')
 
     def test_lock_prevents_concurrent_changes(self):
         self.m.apply(self.archive(), 'wol')
@@ -137,7 +137,7 @@ class CampaignTests(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.assertRaisesRegex(Error, 'Another sc2ccm'):
                 self.m.reset('wol')
-        self.assertEqual(dict(self.m.list())['wol'], 'Test wol 1.2')
+        self.assertEqual(dict(self.m.list())['wol']['title'], 'Test wol')
 
     def test_destination_symlink_rejected(self):
         self.m.base.mkdir(parents=True)
@@ -162,15 +162,26 @@ class CampaignTests(unittest.TestCase):
                 self.assertEqual(main(['dir', str(self.root)]), 0)
                 self.assertEqual(main(['apply', 'wol', str(self.archive())]), 0)
                 self.assertEqual(main(['list']), 0)
-                self.assertIn('Test wol 1.2', out.getvalue())
+                self.assertIn('title=Test wol', out.getvalue())
                 self.assertEqual(locations.resolve(), self.root)
                 self.assertEqual(main(['dir']), 0)
                 self.assertEqual(main(['reset', 'wol']), 0)
-            self.assertEqual(dict(self.m.list())['wol'], 'Default')
+            self.assertEqual(dict(self.m.list())['wol']['title'], 'Default')
             with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as exit:
                 main(['-h'])
             self.assertEqual(exit.exception.code, 0)
             self.assertIn('{list,apply,reset,dir}', out.getvalue())
+
+    def test_list_displays_all_metadata_fields(self):
+        text = ('title=My campaign\ncampaign=WoL\nversion=1.2\n'
+                'author=Alice & Bob\ndesc=A=B\ntemplate=custom\nwebsite=\n')
+        self.m.apply(self.archive(extra={'metadata.txt': text}), 'wol')
+        with patch('sc2ccm.locations.resolve', return_value=self.root):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(['list']), 0)
+        self.assertEqual(out.getvalue(),
+                         'wol:\n' + ''.join(f'  {line}\n' for line in text.splitlines())
+                         + 'hots:\n  title=Default\nlotv:\n  title=Default\nnco:\n  title=Default\n')
 
     def test_discovery_and_ambiguous_installations(self):
         home = Path(self.tmp.name) / 'home'

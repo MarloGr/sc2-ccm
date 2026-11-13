@@ -16,7 +16,9 @@ Campaigns: `wol`, `hots`, `lotv`, `nco`. `apply CAMPAIGN ZIP` replaces the selec
 campaign's loose map overrides. `reset CAMPAIGN` removes them, exposing Blizzard's
 bundled maps again. Close SC2 before applying or resetting.
 
-`list` reads the active metadata, including mods installed by the original CCM.
+`list` shows every field from the active `metadata.txt` under each campaign,
+including title, author, description, version, and any custom fields. It also
+recognizes mods installed by the original CCM.
 Overrides without metadata appear as `Unknown loose overrides`.
 
 `dir` shows the saved or automatically discovered install folder. `dir PATH` saves

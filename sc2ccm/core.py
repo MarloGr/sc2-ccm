@@ -137,8 +137,7 @@ class Manager:
             meta = child(self.target(campaign), 'metadata.txt')
             info = metadata(meta) if meta.is_file() else {}
             files = any(p.is_file() or any(f.is_file() for f in p.rglob('*')) for p in paths)
-            title = info.get('title', 'Unknown loose overrides' if files else 'Default')
-            rows.append((campaign, ' '.join(v for v in (title, info.get('version', '')) if v)))
+            rows.append((campaign, info or {'title': 'Unknown loose overrides' if files else 'Default'}))
         return rows
 
     @contextmanager

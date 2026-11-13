@@ -8,7 +8,7 @@ from . import locations
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='sc2ccm', description='Manage StarCraft II custom campaigns.')
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('list', help='show the mod applied to each campaign')
+    commands.add_parser('list', help='show all metadata for each applied campaign mod')
     apply = commands.add_parser('apply', help='apply a CCM ZIP to a campaign')
     apply.add_argument('campaign', choices=CAMPAIGNS)
     apply.add_argument('zip', metavar='ZIP')
@@ -23,8 +23,10 @@ def main(argv=None):
         else:
             manager = Manager(locations.resolve())
             if args.command == 'list':
-                for campaign, title in manager.list():
-                    print(f'{campaign:<5} {title}')
+                for campaign, info in manager.list():
+                    print(f'{campaign}:')
+                    for key, value in info.items():
+                        print(f'  {key}={value}')
             elif args.command == 'apply':
                 info = manager.apply(args.zip, args.campaign)
                 print(f"Applied {info['title']} to {args.campaign}.")
