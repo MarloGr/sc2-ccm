@@ -1,0 +1,375 @@
+use std::{
+    fs::{self, File},
+    io::Write,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use tempfile::TempDir;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+struct TestGame {
+    temp: TempDir,
+    root: PathBuf,
+}
+
+impl TestGame {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("install/StarCraft II");
+        fs::create_dir_all(&root).unwrap();
+        File::create(root.join("StarCraft II.exe")).unwrap();
+        let game = Self { temp, root };
+        game.ok(&["dir", game.root.to_str().unwrap()]);
+        game
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sc2ccm"));
+        command
+            .env("HOME", self.temp.path())
+            .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
+            .env_remove("WINEPREFIX");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn fails(&self, args: &[&str], error: &str) {
+        let output = self.run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(error),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    fn zip(&self, name: &str, campaign: &str, files: &[(&str, &str)]) -> PathBuf {
+        let path = self.temp.path().join(name);
+        let metadata = format!(
+            "title=Test {campaign}\ncampaign={campaign}\nversion=1.2\nauthor=Test\ndesc=A=B\n"
+        );
+        let mut entries = vec![
+            ("bundle/metadata.txt", metadata.as_str()),
+            ("bundle/mission.SC2Map", "mission"),
+        ];
+        entries.extend_from_slice(files);
+        write_zip(&path, &entries);
+        path
+    }
+
+    fn at(&self, suffix: &str) -> PathBuf {
+        self.root.join(suffix)
+    }
+
+    fn apply(&self, campaign: &str, archive: &Path) {
+        self.ok(&["apply", campaign, archive.to_str().unwrap()]);
+    }
+}
+
+fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, contents) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(contents.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn all_campaigns_are_isolated_and_restore_their_overrides() {
+    let game = TestGame::new();
+    let campaigns = [
+        ("wol", "Maps/Campaign", vec![]),
+        (
+            "hots",
+            "Maps/Campaign/swarm",
+            vec![("bundle/evolution/evolve.SC2Map", "evolve")],
+        ),
+        (
+            "lotv",
+            "Maps/Campaign/void",
+            vec![("bundle/voidprologue/prologue.SC2Map", "prologue")],
+        ),
+        ("nco", "Maps/Campaign/nova", vec![]),
+    ];
+    for (campaign, dest, entries) in &campaigns {
+        let archive = game.zip(&format!("{campaign}.zip"), campaign, entries);
+        game.apply(campaign, &archive);
+        assert!(game.at(dest).join("mission.SC2Map").is_file());
+    }
+    assert!(
+        game.at("Maps/Campaign/voidprologue/prologue.SC2Map")
+            .is_file()
+    );
+    assert!(
+        game.at("Maps/Campaign/void/voidprologue/prologue.SC2Map")
+            .is_file()
+    );
+    assert!(
+        game.at("Maps/Campaign/swarm/evolution/evolve.SC2Map")
+            .is_file()
+    );
+    let active = game.ok(&["list"]);
+    for (campaign, dest, _) in &campaigns {
+        assert!(active.contains(&format!("{campaign}:\n  title=Test {campaign}\n  campaign={campaign}\n  version=1.2\n  author=Test\n  desc=A=B")));
+        assert!(game.at(dest).join("mission.SC2Map").is_file());
+        game.ok(&["reset", campaign]);
+        assert!(!game.at(dest).join("mission.SC2Map").exists());
+    }
+    assert_eq!(game.ok(&["list"]).matches("title=Default").count(), 4);
+    assert!(!game.at("Maps/Campaign/voidprologue").exists());
+    assert!(game.at("StarCraft II.exe").is_file());
+}
+
+#[test]
+fn switching_cleans_maps_and_replaces_packed_dependencies_with_unpacked_dependencies() {
+    let game = TestGame::new();
+    let first = game.zip(
+        "first.zip",
+        "wol",
+        &[
+            ("bundle/old.SC2Map", "old"),
+            ("deps/shared.SC2Mod", "packed"),
+            ("bundle/inside.SC2Mod", "dep"),
+        ],
+    );
+    let second = game.zip(
+        "second",
+        "wol",
+        &[
+            ("shared.SC2Mod/data", "unpacked"),
+            ("bundle/map.SC2Map/data", "map"),
+        ],
+    );
+    game.apply("wol", &first);
+    assert_eq!(
+        fs::read_to_string(game.at("Mods/shared.SC2Mod")).unwrap(),
+        "packed"
+    );
+    assert!(!game.at("Maps/Campaign/inside.SC2Mod").exists());
+    game.apply("wol", &second);
+    assert!(!game.at("Maps/Campaign/old.SC2Map").exists());
+    assert!(game.at("Maps/Campaign/map.SC2Map/data").is_file());
+    game.ok(&["reset", "wol"]);
+    assert_eq!(
+        fs::read_to_string(game.at("Mods/shared.SC2Mod/data")).unwrap(),
+        "unpacked"
+    );
+}
+
+#[test]
+fn library_import_is_persistent_and_activation_does_not_consume_the_package() {
+    let game = TestGame::new();
+    let archive = game.zip("A mod.zip", "nco", &[("shared.SC2Mod", "dependency")]);
+    game.ok(&["import", archive.to_str().unwrap()]);
+    assert!(game.ok(&["library"]).contains("nco\tA mod\tTest nco"));
+    assert!(!game.at("Mods").exists());
+    assert!(!game.at("Maps/Campaign").exists());
+
+    fs::remove_file(archive).unwrap();
+    for _ in 0..2 {
+        game.ok(&["activate", "A mod"]);
+        assert!(game.at("Maps/Campaign/nova/mission.SC2Map").is_file());
+        assert!(
+            game.at("Maps/CustomCampaigns/A mod/shared.SC2Mod")
+                .is_file()
+        );
+        game.ok(&["reset", "nco"]);
+    }
+    game.ok(&["activate", "A mod"]);
+    game.ok(&["remove", "A mod"]);
+    assert!(game.ok(&["library"]).is_empty());
+    assert!(game.at("Maps/Campaign/nova/mission.SC2Map").is_file());
+}
+
+#[test]
+fn library_browses_existing_ccm_folders_and_drop_in_archives() {
+    let game = TestGame::new();
+    let bundle = game.at("maps/customcampaigns/Old mod/payload");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(
+        bundle.join("Metadata.TXT"),
+        "\u{feff}title=Existing CCM\ncampaign=Legacy of the Void\nwebsite=\n",
+    )
+    .unwrap();
+    let incoming = game.zip("Drop.zip", "hots", &[]);
+    fs::rename(incoming, game.at("maps/customcampaigns/Drop.zip")).unwrap();
+    fs::create_dir(game.at("maps/customcampaigns/Unrecognized")).unwrap();
+
+    let library = game.run(&["library"]);
+    assert!(library.status.success());
+    let stdout = String::from_utf8(library.stdout).unwrap();
+    assert!(stdout.contains("lotv\tOld mod\tExisting CCM"));
+    assert!(stdout.contains("hots\tDrop.zip\tTest hots"));
+    assert!(
+        String::from_utf8(library.stderr)
+            .unwrap()
+            .contains("Unrecognized")
+    );
+    game.ok(&["activate", "Old mod"]);
+    game.ok(&["activate", "Drop.zip"]);
+    assert!(
+        game.ok(&["list"])
+            .contains("title=Existing CCM\n  campaign=Legacy of the Void\n  website=\n")
+    );
+    assert!(game.at("maps/Campaign/swarm/mission.SC2Map").is_file());
+    assert!(!game.at("Maps").exists());
+}
+
+#[test]
+fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
+    let game = TestGame::new();
+    let source = game.temp.path().join("Payload");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("metadata.txt"), "title=Folder\ncampaign=wol\n").unwrap();
+    fs::write(source.join("mission.SC2Map"), "map").unwrap();
+    game.ok(&["import", source.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(
+        game.at("Maps/CustomCampaigns/Payload/metadata.txt")
+            .is_file()
+    );
+    assert!(
+        game.at("Maps/CustomCampaigns/Payload (2)/metadata.txt")
+            .is_file()
+    );
+    fs::write(source.join("mission.SC2Map"), "modified source").unwrap();
+    game.ok(&["activate", "payload (2)"]);
+    assert_eq!(
+        fs::read_to_string(game.at("Maps/Campaign/mission.SC2Map")).unwrap(),
+        "map"
+    );
+}
+
+#[test]
+fn invalid_archives_preserve_active_maps_and_publish_no_library_entry() {
+    let game = TestGame::new();
+    let good = game.zip("good.zip", "wol", &[]);
+    game.apply("wol", &good);
+    for (name, files, expected) in [
+        ("traversal", vec![("../escape", "bad")], "Unsafe ZIP path"),
+        ("absolute", vec![("/absolute", "bad")], "Unsafe ZIP path"),
+        ("drive", vec![("C:\\escape", "bad")], "Unsafe ZIP path"),
+        (
+            "case",
+            vec![("Foo/a", "bad"), ("foo/b", "bad")],
+            "case-conflicting",
+        ),
+        (
+            "reserved",
+            vec![("bundle/swarm/other.SC2Map", "bad")],
+            "another campaign",
+        ),
+        (
+            "dependency",
+            vec![("a/shared.SC2Mod", "bad"), ("b/Shared.SC2Mod", "bad")],
+            "Duplicate dependency",
+        ),
+    ] {
+        let path = game.zip(&format!("{name}.zip"), "wol", &files);
+        game.fails(&["apply", "wol", path.to_str().unwrap()], expected);
+        game.fails(&["import", path.to_str().unwrap()], expected);
+        assert_eq!(
+            fs::read_to_string(game.at("Maps/Campaign/mission.SC2Map")).unwrap(),
+            "mission"
+        );
+    }
+    let path = game.temp.path().join("symlink.zip");
+    let mut zip = ZipWriter::new(File::create(&path).unwrap());
+    zip.add_symlink("link", "/tmp", SimpleFileOptions::default())
+        .unwrap();
+    zip.finish().unwrap();
+    game.fails(&["import", path.to_str().unwrap()], "link or special file");
+    let blank = game.temp.path().join("blank.zip");
+    write_zip(&blank, &[("mission.SC2Map", "map")]);
+    game.fails(&["apply", "wol", blank.to_str().unwrap()], "metadata.txt");
+    game.fails(&["apply", "nco", good.to_str().unwrap()], "campaign=nco");
+    assert!(!game.at("Maps/CustomCampaigns").exists());
+}
+
+#[test]
+fn install_mutations_refuse_links_and_respect_the_existing_lock() {
+    let game = TestGame::new();
+    let archive = game.zip("good.zip", "wol", &[]);
+    game.apply("wol", &archive);
+    let lock = File::open(game.at(".sc2ccm/lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    game.fails(&["reset", "wol"], "Another sc2ccm");
+    drop(lock);
+    let external = game.temp.path().join("external");
+    fs::create_dir(&external).unwrap();
+    symlink(&external, game.at("Maps/Campaign/nova")).unwrap();
+    game.fails(&["reset", "nco"], "link or special file");
+    game.fails(&["remove", "../Campaign"], "package name");
+    assert!(game.at("Maps/Campaign/mission.SC2Map").is_file());
+}
+
+#[test]
+fn discovers_wine_locations_and_reads_the_previous_config_format() {
+    let game = TestGame::new();
+    let config = game.temp.path().join("config/sc2ccm/dir");
+    assert_eq!(game.ok(&["dir"]).trim(), game.root.to_str().unwrap());
+    fs::remove_file(config).unwrap();
+    let create = |prefix: &str| {
+        let install = game
+            .temp
+            .path()
+            .join(prefix)
+            .join("drive_c/Program Files (x86)/StarCraft II");
+        fs::create_dir_all(&install).unwrap();
+        File::create(install.join("STARCRAFT II.EXE")).unwrap();
+        install
+    };
+    let first = create("Games/battlenet/pfx");
+    assert_eq!(game.ok(&["dir"]).trim(), first.to_str().unwrap());
+    let second = create(".local/share/Steam/steamapps/compatdata/1/pfx");
+    game.fails(&["dir"], "Multiple SC2 installations");
+    game.ok(&["dir", second.to_str().unwrap()]);
+    assert_eq!(game.ok(&["dir"]).trim(), second.to_str().unwrap());
+}
+
+#[test]
+fn identifies_unmanaged_loose_maps() {
+    let game = TestGame::new();
+    fs::create_dir_all(game.at("Maps/Campaign")).unwrap();
+    fs::write(game.at("Maps/Campaign/loose.SC2Map"), "existing").unwrap();
+    assert!(
+        game.ok(&["list"])
+            .contains("wol:\n  title=Unknown loose overrides")
+    );
+}
+
+#[test]
+fn zip_rejects_identical_member_names_even_if_the_reader_deduplicates_them() {
+    let game = TestGame::new();
+    let archive = game.zip(
+        "duplicate.zip",
+        "wol",
+        &[("file-A", "test"), ("file-B", "test")],
+    );
+    let mut data = fs::read(&archive).unwrap();
+    for index in 0..data.len() - 6 {
+        if &data[index..index + 6] == b"file-B" {
+            data[index + 5] = b'A';
+        }
+    }
+    fs::write(&archive, data).unwrap();
+    game.fails(
+        &["import", archive.to_str().unwrap()],
+        "Duplicate ZIP entries",
+    );
+}

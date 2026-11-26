@@ -1,27 +1,18 @@
-#!/usr/bin/env python3
-"""Create a local source archive and update the package's checksum and .SRCINFO."""
-import hashlib
-from pathlib import Path
-import re
-import subprocess
-import tarfile
-import tomllib
+#!/usr/bin/env bash
+set -euo pipefail
 
-root = Path(__file__).resolve().parents[1]
-version = tomllib.loads((root / 'pyproject.toml').read_text())['project']['version']
-name = f'sc2ccm-{version}'
-archive = root / 'packaging' / f'{name}.tar.gz'
-# Include only intended source paths, never local game data or .git.
-with tarfile.open(archive, 'w:gz') as tar:
-    for relative in ['sc2ccm', 'tests', 'docs', 'README.md', 'LICENSE', 'LICENSE.upstream', 'pyproject.toml']:
-        for path in sorted((root / relative).rglob('*')) if (root / relative).is_dir() else [root / relative]:
-            if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
-                tar.add(path, arcname=f'{name}/{path.relative_to(root)}', recursive=False)
-pkgbuild = root / 'packaging/PKGBUILD'
-text = re.sub(r'^pkgver=.*$', f'pkgver={version}', pkgbuild.read_text(), flags=re.M)
-checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-text = re.sub(r"^sha256sums=.*$", f"sha256sums=('{checksum}')", text, flags=re.M)
-pkgbuild.write_text(text)
-result = subprocess.run(['makepkg', '--printsrcinfo'], cwd=pkgbuild.parent, check=True, capture_output=True, text=True)
-(root / 'packaging/.SRCINFO').write_text(result.stdout)
-print(archive)
+cd "$(dirname "$0")/.."
+version=$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml)
+name="sc2ccm-$version"
+archive="packaging/$name.tar.gz"
+
+# Archive the release inputs without including local installations or build output.
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  --transform="s,^,$name/," -cf - \
+  Cargo.toml Cargo.lock src tests docs README.md LICENSE LICENSE.upstream | gzip -n > "$archive"
+checksum=$(sha256sum "$archive")
+checksum=${checksum%% *}
+sed -i -e "s/^pkgver=.*/pkgver=$version/" \
+  -e "s/^sha256sums=.*/sha256sums=('$checksum')/" packaging/PKGBUILD
+(cd packaging && makepkg --printsrcinfo > .SRCINFO)
+printf '%s\n' "$archive"

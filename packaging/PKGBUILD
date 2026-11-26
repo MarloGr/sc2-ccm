@@ -1,30 +1,38 @@
-# Local source package. Run ../scripts/prepare-package from this directory first.
-# Before an AUR release, set url and change source to the published release tarball.
+# Local source package. Run ../scripts/prepare-package to regenerate the archive.
+# For AUR publication, use the project's release URL and published archive.
 pkgname=sc2ccm
-pkgver=0.1.0
-pkgrel=2
-pkgdesc='Native Linux CLI for StarCraft II custom campaign ZIPs'
-arch=('any')
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Terminal manager for StarCraft II custom campaigns'
+arch=('x86_64' 'aarch64')
 url=''
 license=('MIT')
-depends=('python')
-makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('4c99f5710556dd392e008fdc92cee4a6ff7be618441e65db3505db8cfc3654aa')
+sha256sums=('bc55dea7ec004eac9abe02898bcdd3a2121606d75c102be6919a657042110070')
+
+prepare() {
+  cd "$srcdir/$pkgname-$pkgver"
+  # The release archive has fixed timestamps. Refresh Cargo's source mtimes
+  # when makepkg reuses an extracted source tree from an earlier local build.
+  find src tests -type f -name '*.rs' -exec touch -- {} +
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"
-  python -m build --wheel --no-isolation
+  cargo build --release --locked --offline
 }
 
 check() {
   cd "$srcdir/$pkgname-$pkgver"
-  python -m unittest discover -s tests -v
+  cargo test --release --locked --offline
 }
 
 package() {
   cd "$srcdir/$pkgname-$pkgver"
-  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm755 target/release/sc2ccm "$pkgdir/usr/bin/sc2ccm"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 LICENSE.upstream "$pkgdir/usr/share/licenses/$pkgname/LICENSE.upstream"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

@@ -1,0 +1,16 @@
+[package]
+name = "sc2ccm"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Native Linux manager for StarCraft II custom campaigns"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
+zip = { version = "8.5", default-features = false, features = ["deflate", "bzip2", "lzma"] }

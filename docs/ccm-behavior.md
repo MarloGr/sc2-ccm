@@ -28,18 +28,23 @@ include the LotV prologue logic found in `Form1.cs`.
   LotV restore clears both `void` and the sibling `voidprologue`. Shared dependencies
   remain in `Mods`. Blizzard's bundled campaign maps are not rewritten.
 
-This implementation replaces WinForms and the updater with four CLI commands:
-`list`, `apply`, `reset`, and `dir`. It stages ZIP contents temporarily instead of
-keeping a mod library. It retains campaign placement and shared dependency behavior,
-including LotV's nested and sibling prologue copies. It fully clears HotS evolution
-when switching and labels overrides without metadata as unknown.
+The Rust implementation uses the same library directory and recognizes both
+extracted CCM folders and ZIPs placed in it. It imports ZIPs and folders,
+displays package and active metadata, activates one package per campaign,
+restores defaults, and removes local library entries. Activation copies the
+package and its dependencies so that users can reapply it after switching.
+Dependencies are installed at activation, with shared dependencies retained on
+restore, matching the Linux CLI's dependency behavior. Existing shared
+dependencies from the original CCM can still be used.
 
-The core validates ZIP paths and destination links, serializes changes with a lock,
-and retains originals until file replacement succeeds. There is no persistent
-journal or dependency ownership tracking. Ordinary failures roll back; forced
-termination requires manual recovery from the temporary backup directory.
+The four original Linux CLI commands remain available. The terminal interface
+adds a campaign list, a package list, a metadata preview, and a file browser for
+imports and game setup. The application is updated through the Linux package.
 
-Tests use disposable installations and cover all four campaigns, isolation,
-dependencies, rollback, locking, invalid ZIPs, preexisting CCM metadata, path case,
-and install location discovery/configuration. Revolution Overdrive is also tested
-against a disposable installation; live campaign files are only read.
+The core stages changes and checks source and destination paths. It serializes
+modifications with a lock and retains originals until replacement succeeds.
+Forced termination can require manual recovery from staging data.
+
+The Rust tests use disposable installations and cover the four campaigns,
+dependency placement, metadata, import and reuse, restoration, rollback,
+locking, unsafe inputs, filename case, and installation discovery.

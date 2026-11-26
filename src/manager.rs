@@ -1,0 +1,414 @@
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    fs::{self, File},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use rustix::{
+    fs::{FlockOperation, Mode, OFlags, flock, open},
+    io::Errno,
+};
+use tempfile::TempDir;
+
+use crate::{
+    campaign::{Campaign, Metadata, Package},
+    files::{child, copy_tree, entries, folded, has_ext, name_is, real_dir, remove, stat, walk},
+    locations,
+    package::{inspect, payload, read_metadata, read_zip, validate_payload},
+};
+
+pub struct Manager {
+    pub root: PathBuf,
+    maps: PathBuf,
+    base: PathBuf,
+    mods: PathBuf,
+    state: PathBuf,
+}
+
+impl Manager {
+    pub fn new(root: &Path) -> Result<Self> {
+        let root = locations::validate(root)?;
+        let maps = child(&root, "Maps")?;
+        real_dir(&maps)?;
+        let base = child(&maps, "Campaign")?;
+        let mods = child(&root, "Mods")?;
+        let state = root.join(".sc2ccm");
+        for path in [&base, &mods, &state] {
+            real_dir(path)?;
+        }
+        Ok(Self {
+            root,
+            maps,
+            base,
+            mods,
+            state,
+        })
+    }
+
+    fn target(&self, campaign: Campaign) -> Result<PathBuf> {
+        match campaign.folder() {
+            Some(folder) => child(&self.base, folder),
+            None => Ok(self.base.clone()),
+        }
+    }
+
+    fn owned(&self, campaign: Campaign) -> Result<Vec<PathBuf>> {
+        if campaign == Campaign::Wol {
+            return Ok(if stat(&self.base)?.is_some() {
+                entries(&self.base)?
+                    .into_iter()
+                    .filter(|path| !Campaign::RESERVED.iter().any(|name| name_is(path, name)))
+                    .collect()
+            } else {
+                Vec::new()
+            });
+        }
+
+        let mut candidates = vec![self.target(campaign)?];
+        if campaign == Campaign::Lotv {
+            candidates.push(child(&self.base, "voidprologue")?);
+        }
+        let mut owned = Vec::new();
+        for path in candidates {
+            if stat(&path)?.is_some() {
+                owned.push(path);
+            }
+        }
+        Ok(owned)
+    }
+
+    pub fn active(&self, campaign: Campaign) -> Result<Metadata> {
+        let mut has_files = false;
+        for path in self.owned(campaign)? {
+            walk(&path, &mut |_, is_dir| {
+                has_files |= !is_dir;
+                Ok(true)
+            })?;
+        }
+        let metadata = child(&self.target(campaign)?, "metadata.txt")?;
+        if metadata.is_file() {
+            let info = read_metadata(File::open(&metadata)?)
+                .with_context(|| format!("Reading {}", metadata.display()))?;
+            if !info.fields().is_empty() {
+                return Ok(info);
+            }
+        }
+        Ok(Metadata::parse(if has_files {
+            "title=Unknown loose overrides"
+        } else {
+            "title=Default"
+        }))
+    }
+
+    fn library_path(&self) -> Result<PathBuf> {
+        let path = child(&self.maps, "CustomCampaigns")?;
+        real_dir(&path)?;
+        Ok(path)
+    }
+
+    pub fn library(&self) -> Result<(Vec<Package>, Vec<String>)> {
+        let library = self.library_path()?;
+        let mut packages = Vec::new();
+        let mut errors = Vec::new();
+        if library.is_dir() {
+            for path in entries(&library)? {
+                if path.is_dir() || has_ext(&path, "zip") {
+                    match inspect(&path) {
+                        Ok(package) => packages.push(package),
+                        Err(error) => errors.push(format!(
+                            "{}: {error:#}",
+                            path.file_name().unwrap().to_string_lossy()
+                        )),
+                    }
+                }
+            }
+        }
+        packages.sort_by_cached_key(|package| package.metadata.title().to_lowercase());
+        Ok((packages, errors))
+    }
+
+    fn lock(&self) -> Result<std::os::fd::OwnedFd> {
+        match fs::create_dir(&self.state) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => {
+                return Err(error).with_context(|| format!("Creating {}", self.state.display()));
+            }
+        }
+        real_dir(&self.state)?;
+        let lock_path = self.state.join("lock");
+        let lock = open(
+            &lock_path,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .with_context(|| format!("Opening lock {}", lock_path.display()))?;
+        ensure!(
+            rustix::fs::fstat(&lock)?.st_mode & 0o170000 == 0o100000,
+            "Expected a regular lock file: {}",
+            lock_path.display()
+        );
+        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(lock),
+            Err(Errno::WOULDBLOCK) => bail!("Another sc2ccm command is using this installation."),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn stage(&self) -> Result<TempDir> {
+        Ok(tempfile::Builder::new()
+            .prefix("stage-")
+            .tempdir_in(&self.state)?)
+    }
+
+    // Resolve game folders after taking the lock to honor names created
+    // by another process between construction and this operation.
+    fn locked(&self) -> Result<(std::os::fd::OwnedFd, Self)> {
+        let lock = self.lock()?;
+        Ok((lock, Self::new(&self.root)?))
+    }
+
+    pub fn import(&self, source: &Path) -> Result<Package> {
+        let (_lock, manager) = self.locked()?;
+        let source = locations::expand(source);
+        let basename = if source.is_dir() {
+            source.canonicalize()?.file_name().map(OsStr::to_owned)
+        } else {
+            source.file_stem().map(OsStr::to_owned)
+        }
+        .filter(|name| !name.is_empty())
+        .context("Package needs a file or directory name")?;
+        let library = manager.library_path()?;
+        let stage = manager.stage()?;
+        let staged = stage.path().join("package");
+        manager.stage_source(&source, &staged)?;
+        let (payload_path, campaign, metadata) = payload(&staged, None)?;
+        validate_payload(&staged, &payload_path, campaign)?;
+
+        fs::create_dir_all(&library)?;
+        let mut dest = child(&library, &basename)?;
+        let mut suffix = 2;
+        while stat(&dest)?.is_some() {
+            let mut name = basename.to_os_string();
+            name.push(format!(" ({suffix})"));
+            dest = child(&library, name)?;
+            suffix += 1;
+        }
+        fs::rename(&staged, &dest).with_context(|| format!("Importing {}", dest.display()))?;
+        Ok(Package {
+            path: dest,
+            campaign,
+            metadata,
+        })
+    }
+
+    pub fn remove_package(&self, name: &OsStr) -> Result<Metadata> {
+        let (_lock, manager) = self.locked()?;
+        let path = manager.package_path(name)?;
+        let package = inspect(&path)?;
+        let stage = manager.stage()?;
+        fs::rename(path, stage.path().join("deleted"))?;
+        Ok(package.metadata)
+    }
+
+    pub fn activate(&self, name: &OsStr, campaign: Option<Campaign>) -> Result<Metadata> {
+        let (_lock, manager) = self.locked()?;
+        let path = manager.package_path(name)?;
+        manager.apply_locked(&path, campaign)
+    }
+
+    fn package_path(&self, name: &OsStr) -> Result<PathBuf> {
+        ensure!(
+            Path::new(name).file_name() == Some(name),
+            "Use the package name shown in the library."
+        );
+        child(&self.library_path()?, name)
+    }
+
+    fn stage_source(&self, source: &Path, dest: &Path) -> Result<()> {
+        let info = fs::symlink_metadata(source)
+            .with_context(|| format!("Opening {}", source.display()))?;
+        if info.is_dir() {
+            let directory = source.canonicalize()?;
+            ensure!(
+                !dest.starts_with(&directory),
+                "Select a campaign package folder inside or outside the game directory."
+            );
+            copy_tree(&directory, dest)?;
+        } else if info.is_file() {
+            fs::create_dir(dest)?;
+            read_zip(source, Some(dest))?;
+        } else {
+            bail!(
+                "Select a ZIP or a real campaign directory: {}",
+                source.display()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn reset(&self, campaign: Campaign) -> Result<()> {
+        let (_lock, manager) = self.locked()?;
+        let stage = manager.stage()?;
+        let replacements = manager
+            .owned(campaign)?
+            .into_iter()
+            .map(|path| (path, None))
+            .collect();
+        replace(stage, replacements, |from, to| fs::rename(from, to))
+    }
+
+    pub fn apply(&self, source: &Path, campaign: Campaign) -> Result<Metadata> {
+        let (_lock, manager) = self.locked()?;
+        manager.apply_locked(&locations::expand(source), Some(campaign))
+    }
+
+    fn apply_locked(&self, package: &Path, expected: Option<Campaign>) -> Result<Metadata> {
+        let stage = self.stage()?;
+        let unpacked = stage.path().join("package");
+        self.stage_source(package, &unpacked)?;
+        let (source, campaign, metadata) = payload(&unpacked, expected)?;
+        let (deps, prologue) = validate_payload(&unpacked, &source, campaign)?;
+        let staged_deps = stage.path().join("deps");
+        fs::create_dir(&staged_deps)?;
+        let mut replacements = Vec::new();
+        for path in deps {
+            let name = path.file_name().unwrap();
+            let staged = staged_deps.join(name);
+            fs::rename(&path, &staged)?;
+            replacements.push((child(&self.mods, name)?, Some(staged)));
+        }
+
+        let mut maps = Vec::new();
+        if campaign == Campaign::Wol {
+            let payload = entries(&source)?;
+            let mut paths = HashMap::new();
+            for path in payload {
+                let name = path.file_name().unwrap();
+                let dst = child(&self.base, name)?;
+                ensure!(
+                    paths.insert(folded(name), ()).is_none(),
+                    "Case-conflicting campaign files: {}",
+                    path.display()
+                );
+                maps.push((dst, Some(path)));
+            }
+            for path in self.owned(campaign)? {
+                if !paths.contains_key(&folded(path.file_name().unwrap())) {
+                    maps.push((path, None));
+                }
+            }
+        } else {
+            if campaign == Campaign::Lotv {
+                let staged = stage.path().join("prologue");
+                if let Some(path) = prologue {
+                    copy_tree(&path, &staged)?;
+                } else {
+                    fs::create_dir(&staged)?;
+                }
+                maps.push((child(&self.base, "voidprologue")?, Some(staged)));
+            }
+            maps.push((self.target(campaign)?, Some(source)));
+        }
+        maps.extend(replacements);
+        replace(stage, maps, |from, to| fs::rename(from, to))?;
+        Ok(metadata)
+    }
+}
+
+type Replacement = (PathBuf, Option<PathBuf>);
+
+fn replace(
+    stage: TempDir,
+    replacements: Vec<Replacement>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    for (dest, _) in &replacements {
+        if stat(dest)?.is_some() {
+            walk(dest, &mut |_, _| Ok(true))?;
+        }
+    }
+
+    let backup = stage.path().join("backup");
+    fs::create_dir(&backup)?;
+    let mut moved = Vec::new();
+    let mut installed = Vec::new();
+    let result: Result<()> = (|| {
+        for (index, (dest, source)) in replacements.iter().enumerate() {
+            if stat(dest)?.is_some() {
+                let original = backup.join(index.to_string());
+                rename(dest, &original)
+                    .with_context(|| format!("Backing up {}", dest.display()))?;
+                moved.push((original, dest));
+            }
+            if let Some(source) = source {
+                fs::create_dir_all(dest.parent().unwrap())?;
+                rename(source, dest).with_context(|| format!("Installing {}", dest.display()))?;
+                installed.push(dest);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let rollback: Result<()> = (|| {
+            for dest in installed.into_iter().rev() {
+                remove(dest)?;
+            }
+            for (original, dest) in moved.into_iter().rev() {
+                rename(&original, dest).with_context(|| format!("Restoring {}", dest.display()))?;
+            }
+            Ok(())
+        })();
+        if let Err(rollback) = rollback {
+            let recovery = stage.keep().join("backup");
+            bail!(
+                "{error:#}. Rollback failed: {rollback:#}. Originals retained in {}",
+                recovery.display()
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io};
+
+    use super::replace;
+
+    #[test]
+    fn failed_dependency_install_restores_the_old_campaign_and_dependency() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir_in(root.path()).unwrap();
+        let map = root.path().join("mission.SC2Map");
+        let dependency = root.path().join("shared.SC2Mod");
+        let new_map = stage.path().join("new_map");
+        let new_dependency = stage.path().join("new_dep");
+        fs::write(&map, "old map").unwrap();
+        fs::write(&dependency, "old dependency").unwrap();
+        fs::write(&new_map, "new map").unwrap();
+        fs::write(&new_dependency, "new dependency").unwrap();
+
+        let error = replace(
+            stage,
+            vec![
+                (map.clone(), Some(new_map)),
+                (dependency.clone(), Some(new_dependency.clone())),
+            ],
+            |from, to| {
+                if from == new_dependency {
+                    return Err(io::Error::other("injected failure"));
+                }
+                fs::rename(from, to)
+            },
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("injected failure"));
+        assert_eq!(fs::read_to_string(map).unwrap(), "old map");
+        assert_eq!(fs::read_to_string(dependency).unwrap(), "old dependency");
+    }
+}
