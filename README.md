@@ -5,24 +5,26 @@ Rust. It works with StarCraft II installations under Wine and Proton.
 
 ## Terminal interface
 
-Open `sc2ccm` in a terminal. The **Campaigns** list shows the active mod's title
-and version next to each Blizzard campaign. Below the list, **Author** and
-**When** describe the selected campaign. **When** uses the library entry's
-creation time, falling back to its modification time on filesystems without
-creation timestamps. It is blank for defaults and for active overrides that
-cannot be matched to a library entry.
+Run `sc2ccm` to open the manager below the command in your terminal. The
+**Campaigns** list shows the active mod's title and version next to each
+Blizzard campaign. The details below show the selected campaign's author and
+how many mods it has in the library.
 
 - Use the up and down arrows or `k` and `j` to move.
 - Press Right, `l`, Enter, or Space to open the campaign's **Mods** list.
 - Press Enter or Space to activate the selected mod. Select **Default** to
   restore the Blizzard campaign. An asterisk marks the active entry. Close
   StarCraft II before switching campaigns.
-- Press Esc to return from **Mods** to **Campaigns**, or to quit from
-  **Campaigns**. Press `q` or `Q` to quit from either list.
+- Press `D` or Delete to stage removal of the selected mod. The row shifts
+  right and turns red, and its description reads **Confirm deletion?**. Press
+  `D`, Delete, Enter, or Space to remove its library files. Moving to another
+  row cancels the staged deletion.
+- Press Left or Esc to return from **Mods** to **Campaigns**. Press Esc from
+  **Campaigns**, or `q` or `Q` from either list, to quit.
 - Press `r` to reload after an external change or `s` to enter the path of the
   folder containing `StarCraft II.exe`.
 
-Import ZIPs from the terminal with `sc2-ccm import '/path/to/mod.zip'`.
+Import ZIPs from the terminal with `sc2ccm -i '/path/to/mod.zip'`.
 Imported mods appear in the library and can be activated separately.
 
 ## Library and installation
@@ -56,28 +58,33 @@ in the game directory.
 ## Command line
 
 ```sh
-sc2ccm dir '/path/to/StarCraft II'
-sc2-ccm import '/path/to/package.zip' '/path/to/unpacked campaign'
-sc2ccm library
-sc2ccm activate 'package'
-sc2ccm list
-sc2ccm reset wol
-sc2ccm remove 'package'
-sc2ccm apply wol '/path/to/package.zip'
-sc2ccm --help
+sc2ccm --dir '/path/to/StarCraft II'
+sc2ccm -i '/path/to/package.zip' '/path/to/unpacked campaign'
+sc2ccm -L
+sc2ccm -a 'package'
+sc2ccm -l
+sc2ccm -r wol
+sc2ccm -r
+sc2ccm --delete 'package'
+sc2ccm -ia '/path/to/package.zip'
+sc2ccm -h
 ```
 
-`activate` and `remove` take the package name from `sc2ccm library`.
-`remove` deletes the library entry and leaves the active overrides installed.
-`apply` applies a ZIP or folder directly. `list` prints all metadata fields for
-each active campaign. Loose overrides without metadata are shown as **Unknown
-loose overrides**.
+`--apply` and `--delete` take the library name from `sc2ccm -L`.
+Deleting a library entry leaves its active overrides installed until the
+campaign is switched or restored. `-ia` and `-ai` import and apply a single ZIP
+or folder. Use `-l` and `-L` together or add them to an operation to list the
+resulting state. Loose overrides without metadata are listed as **Unknown loose
+overrides**.
 
-`dir` shows the saved or automatically detected installation. The manager reads the
-existing configuration from `$XDG_CONFIG_HOME/sc2ccm/dir` or
-`~/.config/sc2ccm/dir`. Discovery covers common Wine, Lutris, Bottles, and Steam
-Proton locations, including `~/Games` and `$WINEPREFIX`. Both executable names use
-the same configuration and library.
+`--dir` shows the saved or automatically detected installation. With a path, it
+saves your selection. With a bare library name, `-d` deletes that mod. Use the
+long flags if a name could also be interpreted as a filesystem path.
+
+The manager reads `$XDG_CONFIG_HOME/sc2ccm/dir` or `~/.config/sc2ccm/dir` and
+continues discovery if the saved installation has moved. Discovery checks the
+current directory, `$WINEPREFIX`, common launcher prefixes, and the StarCraft II
+installation path recorded in their Wine registry.
 
 ## Build and package
 

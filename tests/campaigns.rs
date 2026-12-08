@@ -21,7 +21,7 @@ impl TestGame {
         fs::create_dir_all(&root).unwrap();
         File::create(root.join("StarCraft II.exe")).unwrap();
         let game = Self { temp, root };
-        game.ok(&["dir", game.root.to_str().unwrap()]);
+        game.ok(&["--dir", game.root.to_str().unwrap()]);
         game
     }
 
@@ -30,7 +30,8 @@ impl TestGame {
         command
             .env("HOME", self.temp.path())
             .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
-            .env_remove("WINEPREFIX");
+            .env_remove("WINEPREFIX")
+            .env_remove("XDG_DATA_HOME");
         command
     }
 
@@ -75,8 +76,8 @@ impl TestGame {
         self.root.join(suffix)
     }
 
-    fn apply(&self, campaign: &str, archive: &Path) {
-        self.ok(&["apply", campaign, archive.to_str().unwrap()]);
+    fn apply(&self, archive: &Path) {
+        self.ok(&["-ia", archive.to_str().unwrap()]);
     }
 }
 
@@ -109,7 +110,7 @@ fn all_campaigns_are_isolated_and_restore_their_overrides() {
     ];
     for (campaign, dest, entries) in &campaigns {
         let archive = game.zip(&format!("{campaign}.zip"), campaign, entries);
-        game.apply(campaign, &archive);
+        game.apply(&archive);
         assert!(game.at(dest).join("mission.SC2Map").is_file());
     }
     assert!(
@@ -124,14 +125,14 @@ fn all_campaigns_are_isolated_and_restore_their_overrides() {
         game.at("Maps/Campaign/swarm/evolution/evolve.SC2Map")
             .is_file()
     );
-    let active = game.ok(&["list"]);
+    let active = game.ok(&["--list"]);
     for (campaign, dest, _) in &campaigns {
         assert!(active.contains(&format!("{campaign}:\n  title=Test {campaign}\n  campaign={campaign}\n  version=1.2\n  author=Test\n  desc=A=B")));
         assert!(game.at(dest).join("mission.SC2Map").is_file());
-        game.ok(&["reset", campaign]);
+        game.ok(&["--restore", campaign]);
         assert!(!game.at(dest).join("mission.SC2Map").exists());
     }
-    assert_eq!(game.ok(&["list"]).matches("title=Default").count(), 4);
+    assert_eq!(game.ok(&["--list"]).matches("title=Default").count(), 4);
     assert!(!game.at("Maps/Campaign/voidprologue").exists());
     assert!(game.at("StarCraft II.exe").is_file());
 }
@@ -156,16 +157,16 @@ fn switching_cleans_maps_and_replaces_packed_dependencies_with_unpacked_dependen
             ("bundle/map.SC2Map/data", "map"),
         ],
     );
-    game.apply("wol", &first);
+    game.apply(&first);
     assert_eq!(
         fs::read_to_string(game.at("Mods/shared.SC2Mod")).unwrap(),
         "packed"
     );
     assert!(!game.at("Maps/Campaign/inside.SC2Mod").exists());
-    game.apply("wol", &second);
+    game.apply(&second);
     assert!(!game.at("Maps/Campaign/old.SC2Map").exists());
     assert!(game.at("Maps/Campaign/map.SC2Map/data").is_file());
-    game.ok(&["reset", "wol"]);
+    game.ok(&["--restore", "wol"]);
     assert_eq!(
         fs::read_to_string(game.at("Mods/shared.SC2Mod/data")).unwrap(),
         "unpacked"
@@ -176,24 +177,27 @@ fn switching_cleans_maps_and_replaces_packed_dependencies_with_unpacked_dependen
 fn library_import_is_persistent_and_activation_does_not_consume_the_package() {
     let game = TestGame::new();
     let archive = game.zip("A mod.zip", "nco", &[("shared.SC2Mod", "dependency")]);
-    game.ok(&["import", archive.to_str().unwrap()]);
-    assert!(game.ok(&["library"]).contains("nco\tA mod\tTest nco"));
+    game.ok(&["--import", archive.to_str().unwrap()]);
+    assert!(
+        game.ok(&["--library"])
+            .contains("Nova Covert Ops (nco)\n  A mod\tTest nco")
+    );
     assert!(!game.at("Mods").exists());
     assert!(!game.at("Maps/Campaign").exists());
 
     fs::remove_file(archive).unwrap();
     for _ in 0..2 {
-        game.ok(&["activate", "A mod"]);
+        game.ok(&["--apply", "A mod"]);
         assert!(game.at("Maps/Campaign/nova/mission.SC2Map").is_file());
         assert!(
             game.at("Maps/CustomCampaigns/A mod/shared.SC2Mod")
                 .is_file()
         );
-        game.ok(&["reset", "nco"]);
+        game.ok(&["--restore", "nco"]);
     }
-    game.ok(&["activate", "A mod"]);
-    game.ok(&["remove", "A mod"]);
-    assert!(game.ok(&["library"]).is_empty());
+    game.ok(&["--apply", "A mod"]);
+    game.ok(&["--delete", "A mod"]);
+    assert!(!game.ok(&["--library"]).contains("A mod"));
     assert!(game.at("Maps/Campaign/nova/mission.SC2Map").is_file());
 }
 
@@ -211,20 +215,20 @@ fn library_browses_existing_ccm_folders_and_drop_in_archives() {
     fs::rename(incoming, game.at("maps/customcampaigns/Drop.zip")).unwrap();
     fs::create_dir(game.at("maps/customcampaigns/Unrecognized")).unwrap();
 
-    let library = game.run(&["library"]);
+    let library = game.run(&["--library"]);
     assert!(library.status.success());
     let stdout = String::from_utf8(library.stdout).unwrap();
-    assert!(stdout.contains("lotv\tOld mod\tExisting CCM"));
-    assert!(stdout.contains("hots\tDrop.zip\tTest hots"));
+    assert!(stdout.contains("Legacy of the Void (lotv)\n  Old mod\tExisting CCM"));
+    assert!(stdout.contains("Heart of the Swarm (hots)\n  Drop.zip\tTest hots"));
     assert!(
         String::from_utf8(library.stderr)
             .unwrap()
             .contains("Unrecognized")
     );
-    game.ok(&["activate", "Old mod"]);
-    game.ok(&["activate", "Drop.zip"]);
+    game.ok(&["--apply", "Old mod"]);
+    game.ok(&["--apply", "Drop.zip"]);
     assert!(
-        game.ok(&["list"])
+        game.ok(&["--list"])
             .contains("title=Existing CCM\n  campaign=Legacy of the Void\n  website=\n")
     );
     assert!(game.at("maps/Campaign/swarm/mission.SC2Map").is_file());
@@ -238,7 +242,11 @@ fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
     fs::create_dir(&source).unwrap();
     fs::write(source.join("metadata.txt"), "title=Folder\ncampaign=wol\n").unwrap();
     fs::write(source.join("mission.SC2Map"), "map").unwrap();
-    game.ok(&["import", source.to_str().unwrap(), source.to_str().unwrap()]);
+    game.ok(&[
+        "--import",
+        source.to_str().unwrap(),
+        source.to_str().unwrap(),
+    ]);
     assert!(
         game.at("Maps/CustomCampaigns/Payload/metadata.txt")
             .is_file()
@@ -248,7 +256,7 @@ fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
             .is_file()
     );
     fs::write(source.join("mission.SC2Map"), "modified source").unwrap();
-    game.ok(&["activate", "payload (2)"]);
+    game.ok(&["--apply", "payload (2)"]);
     assert_eq!(
         fs::read_to_string(game.at("Maps/Campaign/mission.SC2Map")).unwrap(),
         "map"
@@ -259,7 +267,7 @@ fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
 fn invalid_archives_preserve_active_maps_and_publish_no_library_entry() {
     let game = TestGame::new();
     let good = game.zip("good.zip", "wol", &[]);
-    game.apply("wol", &good);
+    game.apply(&good);
     for (name, files, expected) in [
         ("traversal", vec![("../escape", "bad")], "Unsafe ZIP path"),
         ("absolute", vec![("/absolute", "bad")], "Unsafe ZIP path"),
@@ -281,8 +289,8 @@ fn invalid_archives_preserve_active_maps_and_publish_no_library_entry() {
         ),
     ] {
         let path = game.zip(&format!("{name}.zip"), "wol", &files);
-        game.fails(&["apply", "wol", path.to_str().unwrap()], expected);
-        game.fails(&["import", path.to_str().unwrap()], expected);
+        game.fails(&["-ai", path.to_str().unwrap()], expected);
+        game.fails(&["--import", path.to_str().unwrap()], expected);
         assert_eq!(
             fs::read_to_string(game.at("Maps/Campaign/mission.SC2Map")).unwrap(),
             "mission"
@@ -293,28 +301,36 @@ fn invalid_archives_preserve_active_maps_and_publish_no_library_entry() {
     zip.add_symlink("link", "/tmp", SimpleFileOptions::default())
         .unwrap();
     zip.finish().unwrap();
-    game.fails(&["import", path.to_str().unwrap()], "link or special file");
+    game.fails(
+        &["--import", path.to_str().unwrap()],
+        "link or special file",
+    );
     let blank = game.temp.path().join("blank.zip");
     write_zip(&blank, &[("mission.SC2Map", "map")]);
-    game.fails(&["apply", "wol", blank.to_str().unwrap()], "metadata.txt");
-    game.fails(&["apply", "nco", good.to_str().unwrap()], "campaign=nco");
-    assert!(!game.at("Maps/CustomCampaigns").exists());
+    game.fails(&["-ai", blank.to_str().unwrap()], "metadata.txt");
+    game.fails(&["--apply", "--campaign", "nco", "good"], "campaign=nco");
+    assert_eq!(
+        fs::read_dir(game.at("Maps/CustomCampaigns"))
+            .unwrap()
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn install_mutations_refuse_links_and_respect_the_existing_lock() {
     let game = TestGame::new();
     let archive = game.zip("good.zip", "wol", &[]);
-    game.apply("wol", &archive);
+    game.apply(&archive);
     let lock = File::open(game.at(".sc2ccm/lock")).unwrap();
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    game.fails(&["reset", "wol"], "Another sc2ccm");
+    game.fails(&["--restore", "wol"], "Another sc2ccm");
     drop(lock);
     let external = game.temp.path().join("external");
     fs::create_dir(&external).unwrap();
     symlink(&external, game.at("Maps/Campaign/nova")).unwrap();
-    game.fails(&["reset", "nco"], "link or special file");
-    game.fails(&["remove", "../Campaign"], "package name");
+    game.fails(&["--restore", "nco"], "link or special file");
+    game.fails(&["--delete", "../Campaign"], "package name");
     assert!(game.at("Maps/Campaign/mission.SC2Map").is_file());
 }
 
@@ -322,8 +338,8 @@ fn install_mutations_refuse_links_and_respect_the_existing_lock() {
 fn discovers_wine_locations_and_reads_the_previous_config_format() {
     let game = TestGame::new();
     let config = game.temp.path().join("config/sc2ccm/dir");
-    assert_eq!(game.ok(&["dir"]).trim(), game.root.to_str().unwrap());
-    fs::remove_file(config).unwrap();
+    assert_eq!(game.ok(&["--dir"]).trim(), game.root.to_str().unwrap());
+    fs::write(&config, "/stale/StarCraft II\n").unwrap();
     let create = |prefix: &str| {
         let install = game
             .temp
@@ -335,11 +351,11 @@ fn discovers_wine_locations_and_reads_the_previous_config_format() {
         install
     };
     let first = create("Games/battlenet/pfx");
-    assert_eq!(game.ok(&["dir"]).trim(), first.to_str().unwrap());
+    assert_eq!(game.ok(&["--dir"]).trim(), first.to_str().unwrap());
     let second = create(".local/share/Steam/steamapps/compatdata/1/pfx");
-    game.fails(&["dir"], "Multiple SC2 installations");
-    game.ok(&["dir", second.to_str().unwrap()]);
-    assert_eq!(game.ok(&["dir"]).trim(), second.to_str().unwrap());
+    game.fails(&["--dir"], "Multiple SC2 installations");
+    game.ok(&["--dir", second.to_str().unwrap()]);
+    assert_eq!(game.ok(&["--dir"]).trim(), second.to_str().unwrap());
 }
 
 #[test]
@@ -348,7 +364,7 @@ fn identifies_unmanaged_loose_maps() {
     fs::create_dir_all(game.at("Maps/Campaign")).unwrap();
     fs::write(game.at("Maps/Campaign/loose.SC2Map"), "existing").unwrap();
     assert!(
-        game.ok(&["list"])
+        game.ok(&["--list"])
             .contains("wol:\n  title=Unknown loose overrides")
     );
 }
@@ -369,7 +385,98 @@ fn zip_rejects_identical_member_names_even_if_the_reader_deduplicates_them() {
     }
     fs::write(&archive, data).unwrap();
     game.fails(
-        &["import", archive.to_str().unwrap()],
+        &["--import", archive.to_str().unwrap()],
         "Duplicate ZIP entries",
+    );
+}
+
+#[test]
+fn combines_flags_and_restores_all_campaigns() {
+    let game = TestGame::new();
+    let wol = game.zip("first.zip", "wol", &[]);
+    let lotv = game.zip("second.zip", "lotv", &[]);
+    let paths = [wol.to_str().unwrap(), lotv.to_str().unwrap()];
+
+    game.fails(&["-ai", paths[0], paths[1]], "accepts one");
+    assert!(!game.at("Maps/CustomCampaigns").exists());
+    let summary = game.ok(&["-ai", paths[0], "-lL"]);
+    assert!(summary.contains("wol:\n  title=Test wol"));
+    assert!(summary.contains("Wings of Liberty (wol)\n  first\tTest wol"));
+    game.ok(&["-ia", paths[1]]);
+    assert_eq!(game.ok(&["-rl"]).matches("title=Default").count(), 4);
+    assert!(!game.at("Maps/Campaign/void").exists());
+
+    assert_eq!(game.ok(&["-d"]).trim(), game.root.to_str().unwrap());
+    assert_eq!(
+        game.ok(&["-d", game.root.to_str().unwrap()]).trim(),
+        game.root.to_str().unwrap()
+    );
+    let listing = game.ok(&["-dL", "first"]);
+    assert!(!listing.contains("  first\t"));
+    assert!(!game.at("Maps/CustomCampaigns/first").exists());
+    assert!(listing.contains("  second\t"));
+}
+
+#[test]
+fn missing_game_uses_one_diagnostic_and_help_needs_no_installation() {
+    let game = TestGame::new();
+    fs::remove_file(game.root.join("StarCraft II.exe")).unwrap();
+
+    for args in [
+        &[][..],
+        &["-d"],
+        &["-i", "test.zip"],
+        &["--delete", "a mod"],
+        &["--unknown"],
+    ] {
+        let output = game.run(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "sc2-ccm: Unable to locate StarCraft 2 game files. Use 'sc2-ccm -h' for help\n"
+        );
+    }
+    assert!(
+        game.ok(&["-h"])
+            .starts_with("usage: sc2ccm [<flags>] [<args> ...]\n\nFlags:")
+    );
+    assert_eq!(game.ok(&["--help"]), game.ok(&["-h"]));
+    assert!(game.ok(&["--version"]).starts_with("sc2ccm "));
+}
+
+#[test]
+fn discovers_custom_wine_paths_from_the_registry() {
+    let game = TestGame::new();
+    fs::remove_file(game.temp.path().join("config/sc2ccm/dir")).unwrap();
+    let prefix = game.temp.path().join("Custom Prefix");
+    let install = prefix.join("drive_c/Battle.net Games/SC2 Client");
+    fs::create_dir_all(&install).unwrap();
+    File::create(install.join("StarCraft II.exe")).unwrap();
+    fs::write(
+        prefix.join("system.reg"),
+        concat!(
+            "WINE REGISTRY Version 2\n",
+            r"[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\StarCraft II] 123",
+            "\n",
+            r#""InstallLocation"="C:\\Battle.net Games\\SC2 Client""#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let output = game
+        .command()
+        .env("WINEPREFIX", prefix)
+        .arg("-d")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        install.to_str().unwrap()
     );
 }

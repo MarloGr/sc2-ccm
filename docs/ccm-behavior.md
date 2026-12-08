@@ -38,7 +38,7 @@ restore, matching the Linux CLI's dependency behavior. Existing shared
 dependencies from the original CCM can still be used.
 
 The terminal interface lists all four campaigns and opens the selected
-campaign's mod library. Import ZIPs or folders with `sc2-ccm import`. The manager
+campaign's mod library. Import ZIPs or folders with `sc2ccm -i`. The manager
 records library activations with the map changes and can recognize an activation
 from the Windows manager when a single library entry matches the installed
 metadata. The application is updated through the Linux package.

@@ -55,8 +55,7 @@ fn choose(
 }
 
 pub fn inspect(path: &Path) -> Result<Package> {
-    let info = fs::symlink_metadata(path)?;
-    let file_type = info.file_type();
+    let file_type = fs::symlink_metadata(path)?.file_type();
     let candidates = if file_type.is_dir() {
         directory_metadata(path)?
     } else if file_type.is_file() && has_ext(path, "zip") {
@@ -69,7 +68,6 @@ pub fn inspect(path: &Path) -> Result<Package> {
         path: path.to_path_buf(),
         campaign,
         metadata,
-        added_at: info.created().or_else(|_| info.modified()).ok(),
     })
 }
 

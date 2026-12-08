@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf, time::SystemTime};
+use std::{fmt, path::PathBuf};
 
 use clap::ValueEnum;
 
@@ -110,5 +110,4 @@ pub struct Package {
     pub path: PathBuf,
     pub campaign: Campaign,
     pub metadata: Metadata,
-    pub added_at: Option<SystemTime>,
 }

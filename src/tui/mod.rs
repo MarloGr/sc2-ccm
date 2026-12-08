@@ -6,18 +6,20 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use crossterm::{
+    cursor::Show,
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
         KeyModifiers,
     },
     execute,
+    terminal::{disable_raw_mode, enable_raw_mode, size},
 };
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport, backend::CrosstermBackend};
 
 use crate::{
     campaign::{Campaign, Metadata, Package},
@@ -35,15 +37,15 @@ enum Installed {
     Custom {
         metadata: Metadata,
         package: Option<PathBuf>,
-        added_at: Option<SystemTime>,
     },
 }
 
 struct App {
-    install: Option<PathBuf>,
+    install: PathBuf,
     screen: Screen,
     campaign: usize,
     selection: usize,
+    delete_staged: bool,
     packages: Vec<Package>,
     active: [Option<Installed>; 4],
     path_input: Option<String>,
@@ -53,12 +55,13 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(install: PathBuf) -> Self {
         let mut app = Self {
-            install: None,
+            install,
             screen: Screen::Campaigns,
             campaign: 0,
             selection: 0,
+            delete_staged: false,
             packages: Vec::new(),
             active: std::array::from_fn(|_| None),
             path_input: None,
@@ -66,13 +69,7 @@ impl App {
             library_issue: String::new(),
             job: None,
         };
-        match locations::resolve() {
-            Ok(root) => {
-                app.install = Some(root);
-                app.refresh();
-            }
-            Err(error) => app.notice = format!("{error:#} Press s to set the game folder."),
-        }
+        app.refresh();
         app
     }
 
@@ -92,21 +89,14 @@ impl App {
             .and_then(|index| self.mods().nth(index))
     }
 
-    fn manager(&self) -> Result<Manager> {
-        Manager::new(
-            self.install
-                .as_deref()
-                .context("Press s to set the StarCraft II game folder.")?,
-        )
-    }
-
     fn refresh(&mut self) {
+        self.delete_staged = false;
         let selected = self.selected_mod().map(|package| package.path.clone());
         self.packages.clear();
         self.active = std::array::from_fn(|_| None);
         self.library_issue.clear();
 
-        let result = self.manager().map(|manager| {
+        let result = Manager::new(&self.install).map(|manager| {
             match manager.library() {
                 Ok((packages, issues)) => {
                     self.packages = packages;
@@ -121,7 +111,6 @@ impl App {
                     Ok(Active::Custom { metadata, package }) => Some(Installed::Custom {
                         metadata,
                         package: package.map(|item| item.path.clone()),
-                        added_at: package.and_then(|item| item.added_at),
                     }),
                     Err(error) => {
                         use std::fmt::Write as _;
@@ -148,10 +137,14 @@ impl App {
                     .min(Campaign::ALL.len() - 1);
             }
             Screen::Mods => {
-                self.selection = self
+                let selection = self
                     .selection
                     .saturating_add_signed(step)
                     .min(self.mods().count());
+                if selection != self.selection {
+                    self.selection = selection;
+                    self.delete_staged = false;
+                }
             }
         }
     }
@@ -168,7 +161,7 @@ impl App {
                 KeyCode::Enter => {
                     let root = locations::validate(Path::new(input.trim()))?;
                     Manager::new(&root)?;
-                    self.install = Some(locations::save(&root)?);
+                    self.install = locations::save(&root)?;
                     self.path_input = None;
                     self.notice.clear();
                     self.screen = Screen::Campaigns;
@@ -191,10 +184,11 @@ impl App {
 
         match key.code {
             KeyCode::Char('q') => return Ok(true),
-            KeyCode::Esc => match self.screen {
-                Screen::Campaigns => return Ok(true),
-                Screen::Mods => self.screen = Screen::Campaigns,
-            },
+            KeyCode::Esc | KeyCode::Left if matches!(self.screen, Screen::Mods) => {
+                self.screen = Screen::Campaigns;
+                self.delete_staged = false;
+            }
+            KeyCode::Esc => return Ok(true),
             KeyCode::Down | KeyCode::Char('j' | 'J') => self.move_by(1),
             KeyCode::Up | KeyCode::Char('k' | 'K') => self.move_by(-1),
             KeyCode::Right | KeyCode::Char('l' | 'L')
@@ -204,14 +198,30 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char(' ') => match self.screen {
                 Screen::Campaigns => self.open_mods(),
-                Screen::Mods if self.job.is_none() => self.activate()?,
+                Screen::Mods if self.job.is_none() && key.kind == KeyEventKind::Press => {
+                    self.run_mod_action(self.delete_staged)?;
+                }
                 Screen::Mods => (),
             },
+            KeyCode::Delete | KeyCode::Char('d' | 'D')
+                if matches!(self.screen, Screen::Mods)
+                    && key.kind == KeyEventKind::Press
+                    && self.job.is_none()
+                    && self.selected_mod().is_some() =>
+            {
+                if self.delete_staged {
+                    self.run_mod_action(true)?;
+                } else {
+                    self.delete_staged = true;
+                    self.notice.clear();
+                }
+            }
             KeyCode::Char('r') if self.job.is_none() => {
                 self.notice.clear();
                 self.refresh();
             }
             KeyCode::Char('s') if self.job.is_none() => {
+                self.delete_staged = false;
                 self.path_input = Some(String::new());
                 self.notice.clear();
             }
@@ -222,30 +232,36 @@ impl App {
 
     fn open_mods(&mut self) {
         self.selection = 0;
+        self.delete_staged = false;
         self.screen = Screen::Mods;
     }
 
-    fn activate(&mut self) -> Result<()> {
-        let root = self.manager()?.root;
+    fn run_mod_action(&mut self, delete: bool) -> Result<()> {
         let campaign = self.campaign().to_string();
         // The CLI operation can finish its transaction after the TUI exits.
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("--game-dir")
-            .arg(root)
+            .arg(&self.install)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let notice = if let Some(package) = self.selected_mod() {
-            command.args(["activate", "--campaign", &campaign, "--"]);
+            let (flag, message) = if delete {
+                ("--delete", "Deleting mod…")
+            } else {
+                ("--apply", "Activating campaign…")
+            };
+            command.args([flag, "--campaign", &campaign, "--"]);
             command.arg(package.path.file_name().unwrap());
-            "Activating campaign…"
+            message
         } else {
-            command.args(["reset", &campaign]);
+            command.args(["--restore", &campaign]);
             "Restoring campaign…"
         };
         let child = command.spawn()?;
+        self.delete_staged = false;
         self.notice = notice.into();
         self.job = Some(thread::spawn(move || {
             let output = child.wait_with_output()?;
@@ -274,21 +290,38 @@ impl App {
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(manager: Manager) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "The TUI needs an interactive terminal. Run sc2ccm --help for CLI commands."
+        "The TUI needs an interactive terminal. Run sc2ccm -h for flags."
     );
-    let mut app = App::new();
-    let mut terminal = ratatui::try_init()?;
-    let result = execute!(io::stdout(), EnableBracketedPaste)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| event_loop(&mut terminal, &mut app));
-    let paste_restored = execute!(io::stdout(), DisableBracketedPaste);
-    let restored = ratatui::try_restore();
+    let mut app = App::new(manager.root);
+    let (_, rows) = size()?;
+    let height = rows.saturating_sub(2).clamp(1, 11);
+    enable_raw_mode()?;
+    let _mode = TerminalMode;
+    execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut terminal = Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(height),
+        },
+    )?;
+    let result = event_loop(&mut terminal, &mut app);
+    // Erase the prompt's own cells and return the cursor to the line below the command.
+    let cleared = terminal.draw(|frame| frame.set_cursor_position(frame.area().as_position()));
     result?;
-    paste_restored?;
-    Ok(restored?)
+    cleared?;
+    Ok(())
+}
+
+struct TerminalMode;
+
+impl Drop for TerminalMode {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), DisableBracketedPaste, Show);
+    }
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {

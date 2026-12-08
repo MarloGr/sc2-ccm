@@ -2,7 +2,7 @@
 # For AUR publication, use the project's release URL and published archive.
 pkgname=sc2ccm
 pkgver=0.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Terminal manager for StarCraft II custom campaigns'
 arch=('x86_64' 'aarch64')
 url=''
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('glibc' 'gcc-libs')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('1962d41db18ee8d6fcd44ac95cbf7018af9c469c7770517a696515737fecee7b')
+sha256sums=('eaa0ef91261f3b384f5bf4ee49415b0a6c5d5f6bb6e0fdf77da9425b552c046b')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
@@ -33,7 +33,6 @@ check() {
 package() {
   cd "$srcdir/$pkgname-$pkgver"
   install -Dm755 target/release/sc2ccm "$pkgdir/usr/bin/sc2ccm"
-  ln -s sc2ccm "$pkgdir/usr/bin/sc2-ccm"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 LICENSE.upstream "$pkgdir/usr/share/licenses/$pkgname/LICENSE.upstream"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

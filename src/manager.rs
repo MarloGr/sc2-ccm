@@ -259,21 +259,21 @@ impl Manager {
             suffix += 1;
         }
         fs::rename(&staged, &dest).with_context(|| format!("Importing {}", dest.display()))?;
-        let added_at = fs::symlink_metadata(&dest)
-            .and_then(|info| info.created().or_else(|_| info.modified()))
-            .ok();
         Ok(Package {
             path: dest,
             campaign,
             metadata,
-            added_at,
         })
     }
 
-    pub fn remove_package(&self, name: &OsStr) -> Result<Metadata> {
+    pub fn remove_package(&self, name: &OsStr, campaign: Option<Campaign>) -> Result<Metadata> {
         let (_lock, manager) = self.locked()?;
         let path = manager.package_path(name)?;
         let package = inspect(&path)?;
+        ensure!(
+            campaign.is_none_or(|campaign| campaign == package.campaign),
+            "The library entry belongs to a different campaign."
+        );
         let stage = manager.stage()?;
         fs::rename(path, stage.path().join("deleted"))?;
         Ok(package.metadata)
@@ -282,7 +282,7 @@ impl Manager {
     pub fn activate(&self, name: &OsStr, campaign: Option<Campaign>) -> Result<Metadata> {
         let (_lock, manager) = self.locked()?;
         let path = manager.package_path(name)?;
-        manager.apply_locked(&path, campaign, path.file_name())
+        manager.apply_locked(&path, campaign)
     }
 
     fn package_path(&self, name: &OsStr) -> Result<PathBuf> {
@@ -315,29 +315,23 @@ impl Manager {
         Ok(())
     }
 
-    pub fn reset(&self, campaign: Campaign) -> Result<()> {
+    pub fn restore(&self, campaigns: &[Campaign]) -> Result<()> {
         let (_lock, manager) = self.locked()?;
         let stage = manager.stage()?;
-        let mut replacements: Vec<_> = manager
-            .owned(campaign)?
-            .into_iter()
-            .map(|path| (path, None))
-            .collect();
-        replacements.push((manager.active_record(campaign), None));
+        let mut replacements = Vec::new();
+        for &campaign in campaigns {
+            replacements.extend(
+                manager
+                    .owned(campaign)?
+                    .into_iter()
+                    .map(|path| (path, None)),
+            );
+            replacements.push((manager.active_record(campaign), None));
+        }
         replace(stage, replacements, |from, to| fs::rename(from, to))
     }
 
-    pub fn apply(&self, source: &Path, campaign: Campaign) -> Result<Metadata> {
-        let (_lock, manager) = self.locked()?;
-        manager.apply_locked(&locations::expand(source), Some(campaign), None)
-    }
-
-    fn apply_locked(
-        &self,
-        package: &Path,
-        expected: Option<Campaign>,
-        library_name: Option<&OsStr>,
-    ) -> Result<Metadata> {
+    fn apply_locked(&self, package: &Path, expected: Option<Campaign>) -> Result<Metadata> {
         let stage = self.stage()?;
         let unpacked = stage.path().join("package");
         self.stage_source(package, &unpacked)?;
@@ -385,14 +379,9 @@ impl Manager {
             maps.push((self.target(campaign)?, Some(source)));
         }
         maps.extend(replacements);
-        let record = if let Some(name) = library_name {
-            let path = stage.path().join("active-package");
-            fs::write(&path, name.as_bytes())?;
-            Some(path)
-        } else {
-            None
-        };
-        maps.push((self.active_record(campaign), record));
+        let record = stage.path().join("active-package");
+        fs::write(&record, package.file_name().unwrap().as_bytes())?;
+        maps.push((self.active_record(campaign), Some(record)));
         replace(stage, maps, |from, to| fs::rename(from, to))?;
         Ok(metadata)
     }
@@ -478,7 +467,9 @@ mod tests {
         let (packages, _) = manager.library().unwrap();
         let campaign = Campaign::Wol;
 
-        manager.apply(&first, campaign).unwrap();
+        let maps = root.path().join("Maps/Campaign");
+        fs::create_dir_all(&maps).unwrap();
+        fs::copy(first.join("metadata.txt"), maps.join("metadata.txt")).unwrap();
         assert!(matches!(
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Custom { package: None, .. }
@@ -497,13 +488,13 @@ mod tests {
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Custom { package: Some(package), .. } if package.path == second
         ));
-        manager.remove_package("Second".as_ref()).unwrap();
+        manager.remove_package("Second".as_ref(), None).unwrap();
         let (packages, _) = manager.library().unwrap();
         assert!(matches!(
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Custom { package: None, .. }
         ));
-        manager.reset(campaign).unwrap();
+        manager.restore(&[campaign]).unwrap();
         assert!(matches!(
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Default

@@ -1,13 +1,24 @@
 use std::{
     collections::BTreeSet,
     env, fs,
-    io::{self, Write},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::files::{child, entries};
+
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unable to locate StarCraft 2 game files. Use 'sc2-ccm -h' for help")
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 pub fn home() -> PathBuf {
     env::var_os("HOME")
@@ -35,6 +46,11 @@ pub fn validate(path: &Path) -> Result<PathBuf> {
     let location = path
         .canonicalize()
         .with_context(|| format!("Opening {}", path.display()))?;
+    let location = if location.is_file() && crate::files::name_is(&location, "StarCraft II.exe") {
+        location.parent().unwrap().to_path_buf()
+    } else {
+        location
+    };
     let executable = child(&location, "StarCraft II.exe")?;
     ensure!(
         executable.is_file(),
@@ -44,65 +60,127 @@ pub fn validate(path: &Path) -> Result<PathBuf> {
     Ok(location)
 }
 
-pub fn discover() -> Vec<PathBuf> {
-    let home = home();
-    let mut prefixes = vec![home.join(".wine")];
-    if let Some(prefix) = env::var_os("WINEPREFIX").filter(|path| !path.is_empty()) {
-        prefixes.push(expand(Path::new(&prefix)));
-    }
-    for entry in entries(&home.join("Games")).unwrap_or_default() {
-        prefixes.extend([entry.join("prefix"), entry.join("pfx"), entry]);
-    }
-    for folder in [
-        ".local/share/lutris/prefixes",
-        ".local/share/bottles/bottles",
-        ".var/app/com.usebottles.bottles/data/bottles/bottles",
-    ] {
-        prefixes.extend(entries(&home.join(folder)).unwrap_or_default());
-    }
-    for folder in [
-        ".steam/steam/steamapps/compatdata",
-        ".local/share/Steam/steamapps/compatdata",
-        ".var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata",
-    ] {
-        prefixes.extend(
-            entries(&home.join(folder))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|entry| entry.join("pfx")),
-        );
-    }
-
+fn wine_installations(prefix: &Path) -> BTreeSet<PathBuf> {
     let mut candidates = BTreeSet::new();
-    for parent in
-        [home.clone(), home.join("Games")]
-            .into_iter()
-            .chain(prefixes.into_iter().flat_map(|prefix| {
-                ["Program Files (x86)", "Program Files", "Games"]
-                    .map(|folder| prefix.join("drive_c").join(folder))
-            }))
-    {
-        if let Ok(location) = child(&parent, "StarCraft II").and_then(|path| validate(&path)) {
+    let drive = prefix.join("drive_c");
+    for folder in ["Program Files (x86)", "Program Files", "Games"] {
+        if let Ok(location) = child(&drive, folder)
+            .and_then(|path| child(&path, "StarCraft II"))
+            .and_then(|path| validate(&path))
+        {
             candidates.insert(location);
         }
     }
-    candidates.into_iter().collect()
+    if let Some(location) = registry_installation(prefix) {
+        candidates.insert(location);
+    }
+    candidates
+}
+
+fn registry_installation(prefix: &Path) -> Option<PathBuf> {
+    let registry = fs::File::open(prefix.join("system.reg")).ok()?;
+    let mut starcraft = false;
+    for line in BufReader::new(registry)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        if line.starts_with('[') {
+            starcraft = line.split_once(']').is_some_and(|(key, _)| {
+                key.to_ascii_lowercase()
+                    .ends_with(r"\\uninstall\\starcraft ii")
+            });
+        } else if starcraft
+            && let Some(value) = line
+                .strip_prefix("\"InstallLocation\"=\"")
+                .and_then(|value| value.strip_suffix('"'))
+            && let Some((letter, relative)) = value.split_once(r":\\")
+            && letter.len() == 1
+            && letter.as_bytes()[0].is_ascii_alphabetic()
+        {
+            let letter = letter.to_ascii_lowercase();
+            let drive = if letter == "c" {
+                prefix.join("drive_c")
+            } else {
+                prefix.join("dosdevices").join(format!("{letter}:"))
+            };
+            let path = relative
+                .split(r"\\")
+                .filter(|part| !part.is_empty())
+                .try_fold(drive, |parent, part| child(&parent, part));
+            if let Ok(location) = path.and_then(|path| validate(&path)) {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
+fn discover() -> BTreeSet<PathBuf> {
+    let home = home();
+    let mut prefixes = vec![home.join(".wine")];
+    let games = entries(&home.join("Games")).unwrap_or_default();
+    prefixes.extend(games.iter().cloned());
+    let data = env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    for folder in [
+        data.join("lutris/prefixes"),
+        data.join("bottles/bottles"),
+        home.join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
+        home.join(".steam/steam/steamapps/compatdata"),
+        data.join("Steam/steamapps/compatdata"),
+        home.join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata"),
+    ] {
+        prefixes.extend(entries(&folder).unwrap_or_default());
+    }
+
+    let prefixes: BTreeSet<_> = prefixes
+        .into_iter()
+        .flat_map(|prefix| [prefix.join("prefix"), prefix.join("pfx"), prefix])
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.join("drive_c").is_dir())
+        .collect();
+    let mut candidates: BTreeSet<_> = games
+        .iter()
+        .filter_map(|path| validate(path).ok())
+        .collect();
+    if let Ok(location) = child(&home, "StarCraft II").and_then(|path| validate(&path)) {
+        candidates.insert(location);
+    }
+    candidates.extend(
+        prefixes
+            .iter()
+            .flat_map(|prefix| wine_installations(prefix)),
+    );
+    candidates
 }
 
 pub fn resolve() -> Result<PathBuf> {
-    let config = config_path();
-    match fs::read_to_string(&config) {
-        Ok(value) => return validate(Path::new(value.trim())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error).with_context(|| format!("Reading {}", config.display())),
+    if let Ok(value) = fs::read_to_string(config_path())
+        && let Ok(location) = validate(Path::new(value.trim()))
+    {
+        return Ok(location);
     }
-    match discover().as_slice() {
-        [only] => Ok(only.clone()),
-        [] => bail!("No SC2 installation found. Run sc2ccm dir PATH."),
-        paths => {
+    if let Ok(cwd) = env::current_dir()
+        && let Some(location) = cwd.ancestors().find_map(|path| validate(path).ok())
+    {
+        return Ok(location);
+    }
+    if let Some(prefix) = env::var_os("WINEPREFIX").filter(|path| !path.is_empty()) {
+        let locations = wine_installations(&expand(Path::new(&prefix)));
+        if locations.len() == 1 {
+            return Ok(locations.into_iter().next().unwrap());
+        }
+    }
+    let paths = discover();
+    match paths.len() {
+        0 => Err(Unavailable.into()),
+        1 => Ok(paths.into_iter().next().unwrap()),
+        _ => {
             let locations: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
             bail!(
-                "Multiple SC2 installations found. Select one with sc2ccm dir PATH:\n{}",
+                "Multiple SC2 installations found. Use sc2ccm --dir PATH to select one.\n{}",
                 locations.join("\n")
             );
         }
