@@ -23,6 +23,7 @@ how many mods it has in the library.
   **Campaigns**, or `q` or `Q` from either list, to quit.
 - Press `r` to reload after an external change or `s` to enter the path of the
   folder containing `StarCraft II.exe`.
+- Press `?` to show the controls.
 
 Import ZIPs from the terminal with `sc2ccm -i '/path/to/mod.zip'`.
 Imported mods appear in the library and can be activated separately.
@@ -58,7 +59,7 @@ in the game directory.
 ## Command line
 
 ```sh
-sc2ccm --dir '/path/to/StarCraft II'
+sc2ccm --source '/path/to/StarCraft II'
 sc2ccm -i '/path/to/package.zip' '/path/to/unpacked campaign'
 sc2ccm -L
 sc2ccm -a 'package'
@@ -66,20 +67,22 @@ sc2ccm -l
 sc2ccm -r wol
 sc2ccm -r
 sc2ccm --delete 'package'
-sc2ccm -ia '/path/to/package.zip'
+sc2ccm --import --apply '/path/to/package.zip'
 sc2ccm -h
 ```
 
 `--apply` and `--delete` take the library name from `sc2ccm -L`.
 Deleting a library entry leaves its active overrides installed until the
-campaign is switched or restored. `-ia` and `-ai` import and apply a single ZIP
-or folder. Use `-l` and `-L` together or add them to an operation to list the
-resulting state. Loose overrides without metadata are listed as **Unknown loose
-overrides**.
+campaign is switched or restored. Combine `--import` and `--apply` to import and
+apply a single ZIP or folder. Use `-l` and `-L` together or add them to an
+operation to list the resulting state. Loose overrides without metadata are
+listed as **Unknown loose overrides**.
 
-`--dir` shows the saved or automatically detected installation. With a path, it
-saves your selection. With a bare library name, `-d` deletes that mod. Use the
-long flags if a name could also be interpreted as a filesystem path.
+`-s` or `--source` shows the saved or automatically detected installation.
+With a path, it checks that path first and then searches up to two directory
+levels above and below it. It saves the nearest match, or asks for a more
+specific path if installations are equally close. Use `-d` or `--delete` with
+a library name to delete a mod.
 
 The manager reads `$XDG_CONFIG_HOME/sc2ccm/dir` or `~/.config/sc2ccm/dir` and
 continues discovery if the saved installation has moved. Discovery checks the

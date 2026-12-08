@@ -16,21 +16,53 @@ use clap::{Parser, ValueEnum, error::ErrorKind};
 
 use crate::{campaign::Campaign, manager::Manager};
 
-const HELP: &str = "usage: sc2ccm [<flags>] [<args> ...]
+const HELP: &str = "usage: sc2ccm [<options>]
 
-Flags:
-  -h, --help     Show help.
-      --version  Show application version.
-  -i, --import   Import one or more ZIPs or folders.
-  -a, --apply    Apply an imported mod by its library name.
-  -ia, -ai       Import and apply one ZIP or folder.
-  -l, --list     Show active mods for all campaigns.
-  -L, --library  List campaigns and their available mods.
-  -r, --restore  Restore wol, hots, lotv, nco, or all without an argument.
-  -d, --dir      Show the game folder, or set it with a path.
-  -d, --delete   Delete a mod by its library name.
+Manage StarCraft II custom campaigns from the terminal
+Run without options to open the interactive manager
 
-Run sc2ccm without flags to open the campaign manager.
+Installation:
+  -s, --source [PATH]       Show or set the StarCraft II installation folder
+                            With PATH, search up to two levels above and below it
+
+Library and campaigns:
+  -i, --import <PATH>...    Add ZIP archives or unpacked mods to the library
+  -a, --apply <MOD>         Activate a mod by the name shown in --library
+                            With --import, import and activate a single package
+  -d, --delete <MOD>        Remove a mod's files from the library
+                            Active maps stay installed until you switch or restore
+  -r, --restore [CAMPAIGN]  Restore the original maps for wol, hots, lotv, or nco
+                            Omit CAMPAIGN to restore all four campaigns
+
+Listing:
+  -l, --list                Show the active campaign for each of the four slots
+  -L, --library             List available mods by campaign and show their names
+                            for use with --apply and --delete
+
+General:
+  -h, --help                Show this help
+      --version             Show the version
+
+Examples:
+  Save a StarCraft II installation using its parent folder
+    sc2ccm --source \"$HOME/Games/battlenet/drive_c/Program Files (x86)\"
+
+  Import an archive and an unpacked mod, then list the library
+    sc2ccm --import ./TerranRemix.zip './Protoss Remix' --library
+
+  Activate a previously imported mod and show what is active
+    sc2ccm --apply 'Protoss Remix' --list
+
+  Import and activate an archive in one invocation
+    sc2ccm --import --apply ./TerranRemix.zip
+
+  Restore the original Legacy of the Void campaign
+    sc2ccm --restore lotv
+
+  Delete the library entry named Protoss Remix
+    sc2ccm --delete 'Protoss Remix'
+
+Press ? for controls while application is running
 ";
 
 #[derive(Parser)]
@@ -46,11 +78,9 @@ struct Cli {
     library: bool,
     #[arg(short, long)]
     restore: bool,
-    #[arg(short = 'd', conflicts_with_all = ["dir", "delete"])]
-    dir_or_delete: bool,
-    #[arg(long)]
-    dir: bool,
-    #[arg(long)]
+    #[arg(short, long)]
+    source: bool,
+    #[arg(short, long)]
     delete: bool,
     #[arg(long, hide = true)]
     game_dir: Option<PathBuf>,
@@ -61,28 +91,32 @@ struct Cli {
 
 impl Cli {
     fn run(self) -> Result<()> {
-        let path = self.args.first().map(Path::new);
-        let short_dir = self.dir_or_delete
-            && path.is_none_or(|path| {
-                path.file_name() != Some(path.as_os_str())
-                    || locations::expand(path).is_dir()
-                    || locations::validate(path).is_ok()
-            });
-        let dir = self.dir || short_dir;
-        let delete = self.delete || (self.dir_or_delete && !short_dir);
-        let operations = [self.import || self.apply, self.restore, dir, delete]
-            .into_iter()
-            .filter(|flag| *flag)
-            .count();
+        let operations = [
+            self.import || self.apply,
+            self.restore,
+            self.source,
+            self.delete,
+        ]
+        .into_iter()
+        .filter(|flag| *flag)
+        .count();
 
         // An explicit valid path can configure a fresh installation.
-        let root = if dir && operations == 1 && self.args.len() == 1 {
-            match locations::validate(path.unwrap()) {
+        let root = if self.source
+            && operations == 1
+            && let [path] = self.args.as_slice()
+        {
+            let path = Path::new(path);
+            match locations::find_near(path) {
                 Ok(root) => root,
-                Err(error) => {
+                Err(error) if error.is::<locations::Unavailable>() => {
                     locations::resolve()?;
-                    return Err(error);
+                    bail!(
+                        "No StarCraft II installation within two directory levels of {}",
+                        path.display()
+                    );
                 }
+                Err(error) => return Err(error),
             }
         } else if let Some(path) = self.game_dir {
             locations::validate(&path).map_err(|_| locations::Unavailable)?
@@ -96,8 +130,8 @@ impl Cli {
         );
         let manager = Manager::new(&root)?;
         match () {
-            _ if dir => {
-                ensure!(self.args.len() <= 1, "--dir accepts one game path.");
+            _ if self.source => {
+                ensure!(self.args.len() <= 1, "--source accepts one game path.");
                 if !self.args.is_empty() {
                     locations::save(&root)?;
                 }
@@ -131,7 +165,7 @@ impl Cli {
                 let info = manager.activate(one_mod(&self.args)?, self.campaign)?;
                 println!("Activated {}.", info.title());
             }
-            _ if delete => {
+            _ if self.delete => {
                 let info = manager.remove_package(one_mod(&self.args)?, self.campaign)?;
                 println!("Deleted {} from the library.", info.title());
             }

@@ -49,6 +49,7 @@ struct App {
     packages: Vec<Package>,
     active: [Option<Installed>; 4],
     path_input: Option<String>,
+    show_help: bool,
     notice: String,
     library_issue: String,
     job: Option<JoinHandle<Result<String>>>,
@@ -65,6 +66,7 @@ impl App {
             packages: Vec::new(),
             active: std::array::from_fn(|_| None),
             path_input: None,
+            show_help: false,
             notice: String::new(),
             library_issue: String::new(),
             job: None,
@@ -155,11 +157,17 @@ impl App {
         {
             return Ok(true);
         }
+        if self.show_help {
+            if key.kind == KeyEventKind::Press {
+                self.show_help = false;
+            }
+            return Ok(false);
+        }
         if let Some(input) = &mut self.path_input {
             match key.code {
                 KeyCode::Esc => self.path_input = None,
                 KeyCode::Enter => {
-                    let root = locations::validate(Path::new(input.trim()))?;
+                    let root = locations::find_near(Path::new(input.trim()))?;
                     Manager::new(&root)?;
                     self.install = locations::save(&root)?;
                     self.path_input = None;
@@ -184,6 +192,7 @@ impl App {
 
         match key.code {
             KeyCode::Char('q') => return Ok(true),
+            KeyCode::Char('?') if key.kind == KeyEventKind::Press => self.show_help = true,
             KeyCode::Esc | KeyCode::Left if matches!(self.screen, Screen::Mods) => {
                 self.screen = Screen::Campaigns;
                 self.delete_staged = false;

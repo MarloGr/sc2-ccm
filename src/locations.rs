@@ -60,6 +60,46 @@ pub fn validate(path: &Path) -> Result<PathBuf> {
     Ok(location)
 }
 
+pub fn find_near(path: &Path) -> Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(Unavailable.into());
+    }
+    let path = std::path::absolute(expand(path))?;
+    let path = path.canonicalize().unwrap_or(path);
+    if let Ok(location) = validate(&path) {
+        return Ok(location);
+    }
+
+    let mut descendants = vec![path.clone()];
+    let mut ancestors = path.ancestors().skip(1);
+    for depth in 1..=2 {
+        descendants = descendants
+            .iter()
+            .flat_map(|directory| entries(directory).unwrap_or_default())
+            .filter(|entry| entry.is_dir())
+            .collect();
+        let matches: BTreeSet<_> = ancestors
+            .next()
+            .into_iter()
+            .chain(descendants.iter().map(PathBuf::as_path))
+            .filter_map(|candidate| validate(candidate).ok())
+            .collect();
+        match matches.len() {
+            0 => (),
+            1 => return Ok(matches.into_iter().next().unwrap()),
+            _ => {
+                let locations: Vec<_> = matches.iter().map(|path| path.to_string_lossy()).collect();
+                bail!(
+                    "Multiple StarCraft II installations found at distance {depth} from {}. Specify one of these paths:\n{}",
+                    path.display(),
+                    locations.join("\n")
+                );
+            }
+        }
+    }
+    Err(Unavailable.into())
+}
+
 fn wine_installations(prefix: &Path) -> BTreeSet<PathBuf> {
     let mut candidates = BTreeSet::new();
     let drive = prefix.join("drive_c");
@@ -180,7 +220,7 @@ pub fn resolve() -> Result<PathBuf> {
         _ => {
             let locations: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
             bail!(
-                "Multiple SC2 installations found. Use sc2ccm --dir PATH to select one.\n{}",
+                "Multiple SC2 installations found. Use sc2ccm --source PATH to select one.\n{}",
                 locations.join("\n")
             );
         }

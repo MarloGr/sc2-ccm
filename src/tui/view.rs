@@ -15,11 +15,16 @@ use crate::campaign::Campaign;
 const ACCENT: Style = Style::new().fg(Color::Indexed(6));
 const TEXT: Style = Style::new().fg(Color::Indexed(7));
 const MUTED: Style = Style::new().add_modifier(Modifier::DIM);
+const KEY: Style = Style::new().fg(Color::Indexed(3));
 const ACTIVE: Style = Style::new().fg(Color::Indexed(2));
 const ON_ERROR: Style = Style::new().fg(Color::Indexed(1));
 
 pub(super) fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    if app.show_help {
+        draw_help(frame, area);
+        return;
+    }
     let mut lines = Vec::new();
     if let Some(input) = &app.path_input {
         lines.push(Line::from(Span::styled("StarCraft II folder", MUTED)));
@@ -66,6 +71,33 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
             area.height - list_height,
         ),
     );
+}
+
+fn draw_help(frame: &mut Frame, area: Rect) {
+    let mut lines: Vec<_> = [
+        ("back", "←, Esc"),
+        ("change game folder", "s"),
+        ("delete mod", "d, Del"),
+        ("navigation", "↓ ↑ (j, k)"),
+        ("open campaign", "→ (l)"),
+        ("quit", "q, Q"),
+        ("reload library", "r"),
+        ("select", "Enter, Space"),
+    ]
+    .into_iter()
+    .map(|(action, keys)| {
+        Line::from(vec![
+            Span::styled(format!("{action}: "), MUTED),
+            Span::styled(keys, KEY),
+        ])
+    })
+    .collect();
+    lines.truncate(usize::from(area.height.saturating_sub(2)));
+    if area.height > 1 {
+        lines.push(Line::default());
+    }
+    lines.push(Line::from(Span::styled("press any key to return.", MUTED)));
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {

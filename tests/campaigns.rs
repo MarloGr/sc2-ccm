@@ -21,7 +21,7 @@ impl TestGame {
         fs::create_dir_all(&root).unwrap();
         File::create(root.join("StarCraft II.exe")).unwrap();
         let game = Self { temp, root };
-        game.ok(&["--dir", game.root.to_str().unwrap()]);
+        game.ok(&["--source", game.root.to_str().unwrap()]);
         game
     }
 
@@ -338,7 +338,7 @@ fn install_mutations_refuse_links_and_respect_the_existing_lock() {
 fn discovers_wine_locations_and_reads_the_previous_config_format() {
     let game = TestGame::new();
     let config = game.temp.path().join("config/sc2ccm/dir");
-    assert_eq!(game.ok(&["--dir"]).trim(), game.root.to_str().unwrap());
+    assert_eq!(game.ok(&["--source"]).trim(), game.root.to_str().unwrap());
     fs::write(&config, "/stale/StarCraft II\n").unwrap();
     let create = |prefix: &str| {
         let install = game
@@ -351,11 +351,11 @@ fn discovers_wine_locations_and_reads_the_previous_config_format() {
         install
     };
     let first = create("Games/battlenet/pfx");
-    assert_eq!(game.ok(&["--dir"]).trim(), first.to_str().unwrap());
+    assert_eq!(game.ok(&["--source"]).trim(), first.to_str().unwrap());
     let second = create(".local/share/Steam/steamapps/compatdata/1/pfx");
-    game.fails(&["--dir"], "Multiple SC2 installations");
-    game.ok(&["--dir", second.to_str().unwrap()]);
-    assert_eq!(game.ok(&["--dir"]).trim(), second.to_str().unwrap());
+    game.fails(&["--source"], "Multiple SC2 installations");
+    game.ok(&["--source", second.to_str().unwrap()]);
+    assert_eq!(game.ok(&["--source"]).trim(), second.to_str().unwrap());
 }
 
 #[test]
@@ -406,9 +406,9 @@ fn combines_flags_and_restores_all_campaigns() {
     assert_eq!(game.ok(&["-rl"]).matches("title=Default").count(), 4);
     assert!(!game.at("Maps/Campaign/void").exists());
 
-    assert_eq!(game.ok(&["-d"]).trim(), game.root.to_str().unwrap());
+    assert_eq!(game.ok(&["-s"]).trim(), game.root.to_str().unwrap());
     assert_eq!(
-        game.ok(&["-d", game.root.to_str().unwrap()]).trim(),
+        game.ok(&["-s", game.root.to_str().unwrap()]).trim(),
         game.root.to_str().unwrap()
     );
     let listing = game.ok(&["-dL", "first"]);
@@ -424,6 +424,7 @@ fn missing_game_uses_one_diagnostic_and_help_needs_no_installation() {
 
     for args in [
         &[][..],
+        &["-s"],
         &["-d"],
         &["-i", "test.zip"],
         &["--delete", "a mod"],
@@ -437,10 +438,7 @@ fn missing_game_uses_one_diagnostic_and_help_needs_no_installation() {
             "sc2-ccm: Unable to locate StarCraft 2 game files. Use 'sc2-ccm -h' for help\n"
         );
     }
-    assert!(
-        game.ok(&["-h"])
-            .starts_with("usage: sc2ccm [<flags>] [<args> ...]\n\nFlags:")
-    );
+    assert!(game.ok(&["-h"]).starts_with("usage: sc2ccm [<options>]"));
     assert_eq!(game.ok(&["--help"]), game.ok(&["-h"]));
     assert!(game.ok(&["--version"]).starts_with("sc2ccm "));
 }
@@ -467,7 +465,7 @@ fn discovers_custom_wine_paths_from_the_registry() {
     let output = game
         .command()
         .env("WINEPREFIX", prefix)
-        .arg("-d")
+        .arg("-s")
         .output()
         .unwrap();
     assert!(
@@ -479,4 +477,35 @@ fn discovers_custom_wine_paths_from_the_registry() {
         String::from_utf8_lossy(&output.stdout).trim(),
         install.to_str().unwrap()
     );
+}
+
+#[test]
+fn source_searches_two_levels_up_and_down_and_reports_ties() {
+    let game = TestGame::new();
+    let nearby = game.root.join("Versions/Base123");
+    let executable = game.root.join("StarCraft II.exe");
+    fs::create_dir_all(&nearby).unwrap();
+    let parent = game.root.parent().unwrap().parent().unwrap();
+    for path in [nearby.as_path(), parent, executable.as_path()] {
+        assert_eq!(
+            game.ok(&["--source", path.to_str().unwrap()]).trim(),
+            game.root.to_str().unwrap()
+        );
+    }
+
+    let too_deep = nearby.join("deeper");
+    fs::create_dir(&too_deep).unwrap();
+    game.fails(
+        &["-s", too_deep.to_str().unwrap()],
+        "within two directory levels",
+    );
+
+    let other = parent.join("second/StarCraft II");
+    fs::create_dir_all(&other).unwrap();
+    File::create(other.join("StarCraft II.exe")).unwrap();
+    game.fails(
+        &["--source", parent.to_str().unwrap()],
+        "Multiple StarCraft II installations found at distance 2",
+    );
+    assert_eq!(game.ok(&["-s"]).trim(), game.root.to_str().unwrap());
 }
