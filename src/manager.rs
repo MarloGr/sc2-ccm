@@ -20,9 +20,12 @@ use crate::{
     package::{inspect, payload, read_metadata, read_zip, validate_payload},
 };
 
-pub enum Active {
+pub enum Active<'a> {
     Default,
-    Package(PathBuf),
+    Custom {
+        metadata: Metadata,
+        package: Option<&'a Package>,
+    },
 }
 
 pub struct Manager {
@@ -114,17 +117,24 @@ impl Manager {
         self.state.join(format!("active-{campaign}"))
     }
 
-    pub fn active_library(
+    pub fn active_campaign<'a>(
         &self,
         campaign: Campaign,
-        packages: &[Package],
-    ) -> Result<Option<Active>> {
+        packages: &'a [Package],
+    ) -> Result<Active<'a>> {
         let Some(active) = self.active_overrides(campaign)? else {
-            return Ok(Some(Active::Default));
+            return Ok(Active::Default);
         };
-        let mut matches = packages.iter().filter(|package| {
-            package.campaign == campaign && package.metadata.fields() == active.fields()
-        });
+        let matches = || {
+            packages.iter().filter(|package| {
+                package.campaign == campaign && package.metadata.fields() == active.fields()
+            })
+        };
+        let unique_match = || {
+            let mut candidates = matches();
+            let first = candidates.next();
+            first.filter(|_| candidates.next().is_none())
+        };
         let record = self.active_record(campaign);
         let package = if let Some(info) = stat(&record)? {
             ensure!(
@@ -133,13 +143,25 @@ impl Manager {
                 record.display()
             );
             let name = fs::read(&record)?;
-            matches.find(|package| package.path.file_name() == Some(OsStr::from_bytes(&name)))
+            let name = Some(OsStr::from_bytes(&name));
+            matches()
+                .find(|package| package.path.file_name() == name)
+                .or_else(|| {
+                    // The Windows manager can replace the installed maps without updating this record.
+                    packages
+                        .iter()
+                        .any(|package| package.path.file_name() == name)
+                        .then(unique_match)
+                        .flatten()
+                })
         } else {
             // Older installations only recorded the active metadata.
-            let first = matches.next();
-            first.filter(|_| matches.next().is_none())
+            unique_match()
         };
-        Ok(package.map(|package| Active::Package(package.path.clone())))
+        Ok(Active::Custom {
+            metadata: active,
+            package,
+        })
     }
 
     fn library_path(&self) -> Result<PathBuf> {
@@ -237,10 +259,14 @@ impl Manager {
             suffix += 1;
         }
         fs::rename(&staged, &dest).with_context(|| format!("Importing {}", dest.display()))?;
+        let added_at = fs::symlink_metadata(&dest)
+            .and_then(|info| info.created().or_else(|_| info.modified()))
+            .ok();
         Ok(Package {
             path: dest,
             campaign,
             metadata,
+            added_at,
         })
     }
 
@@ -453,35 +479,34 @@ mod tests {
         let campaign = Campaign::Wol;
 
         manager.apply(&first, campaign).unwrap();
-        assert!(
-            manager
-                .active_library(campaign, &packages)
-                .unwrap()
-                .is_none()
-        );
         assert!(matches!(
-            manager.active_library(campaign, &packages[..1]).unwrap(),
-            Some(Active::Package(_))
+            manager.active_campaign(campaign, &packages).unwrap(),
+            Active::Custom { package: None, .. }
+        ));
+        assert!(matches!(
+            manager.active_campaign(campaign, &packages[..1]).unwrap(),
+            Active::Custom {
+                package: Some(_),
+                ..
+            }
         ));
 
         manager.activate("Second".as_ref(), None).unwrap();
         let manager = Manager::new(root.path()).unwrap();
         assert!(matches!(
-            manager.active_library(campaign, &packages).unwrap(),
-            Some(Active::Package(path)) if path == second
+            manager.active_campaign(campaign, &packages).unwrap(),
+            Active::Custom { package: Some(package), .. } if package.path == second
         ));
         manager.remove_package("Second".as_ref()).unwrap();
         let (packages, _) = manager.library().unwrap();
-        assert!(
-            manager
-                .active_library(campaign, &packages)
-                .unwrap()
-                .is_none()
-        );
+        assert!(matches!(
+            manager.active_campaign(campaign, &packages).unwrap(),
+            Active::Custom { package: None, .. }
+        ));
         manager.reset(campaign).unwrap();
         assert!(matches!(
-            manager.active_library(campaign, &packages).unwrap(),
-            Some(Active::Default)
+            manager.active_campaign(campaign, &packages).unwrap(),
+            Active::Default
         ));
     }
 

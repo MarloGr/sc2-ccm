@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::{fmt, path::PathBuf, time::SystemTime};
 
 use clap::ValueEnum;
 
@@ -20,6 +20,15 @@ impl Campaign {
             Self::Hots => "Heart of the Swarm",
             Self::Lotv => "Legacy of the Void",
             Self::Nco => "Nova Covert Ops",
+        }
+    }
+
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Wol => "W",
+            Self::Hots => "H",
+            Self::Lotv => "L",
+            Self::Nco => "N",
         }
     }
 
@@ -101,4 +110,5 @@ pub struct Package {
     pub path: PathBuf,
     pub campaign: Campaign,
     pub metadata: Metadata,
+    pub added_at: Option<SystemTime>,
 }

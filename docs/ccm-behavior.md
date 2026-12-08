@@ -37,11 +37,11 @@ Dependencies are installed at activation, with shared dependencies retained on
 restore, matching the Linux CLI's dependency behavior. Existing shared
 dependencies from the original CCM can still be used.
 
-The four original Linux CLI commands remain available. The terminal interface
-adds four campaign columns with their mod libraries and a file browser for
-imports and game setup. It records library activations with the map changes,
-and can identify an older activation when exactly one library entry matches the
-installed metadata. The application is updated through the Linux package.
+The terminal interface lists all four campaigns and opens the selected
+campaign's mod library. Import ZIPs or folders with `sc2-ccm import`. The manager
+records library activations with the map changes and can recognize an activation
+from the Windows manager when a single library entry matches the installed
+metadata. The application is updated through the Linux package.
 
 The core stages changes and checks source and destination paths. It serializes
 modifications with a lock and retains originals until replacement succeeds.

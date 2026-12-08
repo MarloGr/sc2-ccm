@@ -5,27 +5,25 @@ Rust. It works with StarCraft II installations under Wine and Proton.
 
 ## Terminal interface
 
-Open `sc2ccm` in a terminal. If the installation picker opens, navigate to the
-folder containing `StarCraft II.exe` and press `i` to use it. Press `Tab` to cycle
-through detected installations, or `:` to enter a path.
+Open `sc2ccm` in a terminal. The **Campaigns** list shows the active mod's title
+and version next to each Blizzard campaign. Below the list, **Author** and
+**When** describe the selected campaign. **When** uses the library entry's
+creation time, falling back to its modification time on filesystems without
+creation timestamps. It is blank for defaults and for active overrides that
+cannot be matched to a library entry.
 
-Each Blizzard campaign has its own column and mod list. Use `h`/`l`, the left
-and right arrows, or `Tab` to switch campaigns. Use `j`/`k` or the up and down
-arrows to move within the selected campaign's list. Titles wrap across lines, and
-the applied entry appears in green with a trailing `*`. As the terminal narrows,
-other columns collapse to their campaign names first.
+- Use the up and down arrows or `k` and `j` to move.
+- Press Right, `l`, Enter, or Space to open the campaign's **Mods** list.
+- Press Enter or Space to activate the selected mod. Select **Default** to
+  restore the Blizzard campaign. An asterisk marks the active entry. Close
+  StarCraft II before switching campaigns.
+- Press Esc to return from **Mods** to **Campaigns**, or to quit from
+  **Campaigns**. Press `q` or `Q` to quit from either list.
+- Press `r` to reload after an external change or `s` to enter the path of the
+  folder containing `StarCraft II.exe`.
 
-1. Press `i` to open the import browser. Highlight a ZIP or unpacked campaign folder
-   and press `i` to import it. Press `Space` to mark multiple items, or `I` to
-   import the folder you are currently browsing. Press `:` to enter a path.
-2. Highlight a package in the library and press `Enter`, then confirm to make it
-   active. Close StarCraft II before switching campaigns.
-3. Select **Default** and confirm to restore the Blizzard campaign. To remove a
-   package from the library, highlight it and press `d`. The active campaign stays
-   installed until you switch or restore it.
-
-Press `/` to filter packages, `s` to change installations, `r` to rescan the library,
-`!` to view any entries that failed to load, `?` for keys, and `q` to quit.
+Import ZIPs from the terminal with `sc2-ccm import '/path/to/mod.zip'`.
+Imported mods appear in the library and can be activated separately.
 
 ## Library and installation
 
@@ -59,7 +57,7 @@ in the game directory.
 
 ```sh
 sc2ccm dir '/path/to/StarCraft II'
-sc2ccm import '/path/to/package.zip' '/path/to/unpacked campaign'
+sc2-ccm import '/path/to/package.zip' '/path/to/unpacked campaign'
 sc2ccm library
 sc2ccm activate 'package'
 sc2ccm list
@@ -70,6 +68,7 @@ sc2ccm --help
 ```
 
 `activate` and `remove` take the package name from `sc2ccm library`.
+`remove` deletes the library entry and leaves the active overrides installed.
 `apply` applies a ZIP or folder directly. `list` prints all metadata fields for
 each active campaign. Loose overrides without metadata are shown as **Unknown
 loose overrides**.
@@ -77,7 +76,8 @@ loose overrides**.
 `dir` shows the saved or automatically detected installation. The manager reads the
 existing configuration from `$XDG_CONFIG_HOME/sc2ccm/dir` or
 `~/.config/sc2ccm/dir`. Discovery covers common Wine, Lutris, Bottles, and Steam
-Proton locations, including `~/Games` and `$WINEPREFIX`.
+Proton locations, including `~/Games` and `$WINEPREFIX`. Both executable names use
+the same configuration and library.
 
 ## Build and package
 

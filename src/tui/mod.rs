@@ -1,12 +1,12 @@
-mod browser;
 mod view;
 
 use std::{
-    ffi::OsString,
     io::{self, IsTerminal},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,88 +20,58 @@ use crossterm::{
 use ratatui::DefaultTerminal;
 
 use crate::{
-    campaign::{Campaign, Package},
+    campaign::{Campaign, Metadata, Package},
     locations,
     manager::{Active, Manager},
 };
 
-use browser::{Browser, Purpose};
-
-enum Overlay {
-    Help,
-    Message { text: String, scroll: u16 },
-    Filter(String),
-    Path(String),
-    Confirm(String, Action),
+enum Screen {
+    Campaigns,
+    Mods,
 }
 
-impl Overlay {
-    fn message(text: String) -> Self {
-        Self::Message { text, scroll: 0 }
-    }
-}
-
-enum Action {
-    Import(Vec<PathBuf>),
-    Activate(OsString),
-    Reset,
-    Remove(OsString),
-}
-
-struct Outcome {
-    message: String,
-    selected: Option<(Campaign, PathBuf)>,
+enum Installed {
+    Default,
+    Custom {
+        metadata: Metadata,
+        package: Option<PathBuf>,
+        added_at: Option<SystemTime>,
+    },
 }
 
 struct App {
     install: Option<PathBuf>,
-    active: [Option<Active>; 4],
-    packages: Vec<Package>,
-    issues: Vec<String>,
+    screen: Screen,
     campaign: usize,
     selection: usize,
-    filter: String,
-    browser: Option<Browser>,
-    import_start: PathBuf,
-    overlay: Option<Overlay>,
-    status: String,
-    job: Option<JoinHandle<Result<Outcome>>>,
+    packages: Vec<Package>,
+    active: [Option<Installed>; 4],
+    path_input: Option<String>,
+    notice: String,
+    library_issue: String,
+    job: Option<JoinHandle<Result<String>>>,
 }
 
 impl App {
     fn new() -> Self {
-        let home = locations::home();
-        let downloads = home.join("Downloads");
         let mut app = Self {
             install: None,
-            active: std::array::from_fn(|_| None),
-            packages: Vec::new(),
-            issues: Vec::new(),
+            screen: Screen::Campaigns,
             campaign: 0,
             selection: 0,
-            filter: String::new(),
-            browser: None,
-            import_start: if downloads.is_dir() { downloads } else { home },
-            overlay: None,
-            status: String::new(),
+            packages: Vec::new(),
+            active: std::array::from_fn(|_| None),
+            path_input: None,
+            notice: String::new(),
+            library_issue: String::new(),
             job: None,
         };
-        match locations::resolve().and_then(|root| Manager::new(&root)) {
-            Ok(manager) => {
-                app.install = Some(manager.root.clone());
+        match locations::resolve() {
+            Ok(root) => {
+                app.install = Some(root);
                 app.refresh();
             }
-            Err(error) => {
-                app.status = error
-                    .to_string()
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
-                if let Err(error) = app.open_browser(Purpose::Install) {
-                    app.overlay = Some(Overlay::message(format!("{error:#}")));
-                }
-            }
+            Err(error) => app.notice = format!("{error:#} Press s to set the game folder."),
         }
         app
     }
@@ -110,356 +80,183 @@ impl App {
         Campaign::ALL[self.campaign]
     }
 
-    fn packages_for(&self, campaign: Campaign) -> impl Iterator<Item = &Package> {
-        let filter = self.filter.to_lowercase();
-        self.packages.iter().filter(move |package| {
-            package.campaign == campaign
-                && (filter.is_empty()
-                    || package.metadata.title().to_lowercase().contains(&filter)
-                    || package
-                        .path
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .contains(&filter))
-        })
+    fn mods(&self) -> impl Iterator<Item = &Package> {
+        self.packages
+            .iter()
+            .filter(|package| package.campaign == self.campaign())
     }
 
-    fn selected(&self) -> Option<&Package> {
+    fn selected_mod(&self) -> Option<&Package> {
         self.selection
             .checked_sub(1)
-            .and_then(|index| self.packages_for(self.campaign()).nth(index))
+            .and_then(|index| self.mods().nth(index))
     }
 
     fn manager(&self) -> Result<Manager> {
         Manager::new(
             self.install
                 .as_deref()
-                .context("Select the StarCraft II installation with s.")?,
+                .context("Press s to set the StarCraft II game folder.")?,
         )
     }
 
     fn refresh(&mut self) {
-        let selected = self.selected().map(|package| package.path.clone());
-        self.issues.clear();
+        let selected = self.selected_mod().map(|package| package.path.clone());
+        self.packages.clear();
         self.active = std::array::from_fn(|_| None);
-        let result = self.manager().and_then(|manager| {
-            let (packages, issues) = manager.library()?;
-            self.packages = packages;
-            self.issues = issues;
-            for (index, campaign) in Campaign::ALL.into_iter().enumerate() {
-                match manager.active_library(campaign, &self.packages) {
-                    Ok(active) => self.active[index] = active,
-                    Err(error) => self.issues.push(format!("{}: {error:#}", campaign.name())),
+        self.library_issue.clear();
+
+        let result = self.manager().map(|manager| {
+            match manager.library() {
+                Ok((packages, issues)) => {
+                    self.packages = packages;
+                    self.library_issue = issues.join("\n");
                 }
+                Err(error) => self.library_issue = format!("{error:#}"),
             }
-            Ok(())
+
+            for (index, campaign) in Campaign::ALL.into_iter().enumerate() {
+                self.active[index] = match manager.active_campaign(campaign, &self.packages) {
+                    Ok(Active::Default) => Some(Installed::Default),
+                    Ok(Active::Custom { metadata, package }) => Some(Installed::Custom {
+                        metadata,
+                        package: package.map(|item| item.path.clone()),
+                        added_at: package.and_then(|item| item.added_at),
+                    }),
+                    Err(error) => {
+                        use std::fmt::Write as _;
+                        let _ = write!(self.library_issue, "\n{}: {error:#}", campaign.name());
+                        None
+                    }
+                };
+            }
         });
         if let Err(error) = result {
-            self.packages.clear();
-            self.issues.push(format!("{error:#}"));
+            self.library_issue = format!("{error:#}");
         }
         self.selection = selected
-            .and_then(|path| {
-                self.packages_for(self.campaign())
-                    .position(|package| package.path == path)
-            })
+            .and_then(|path| self.mods().position(|package| package.path == path))
             .map_or(0, |index| index + 1);
     }
 
-    fn move_campaign(&mut self, delta: isize) {
-        let index = self
-            .campaign
-            .saturating_add_signed(delta)
-            .min(Campaign::ALL.len() - 1);
-        if index != self.campaign {
-            self.campaign = index;
-            self.selection = 0;
-        }
-    }
-
-    fn open_browser(&mut self, purpose: Purpose) -> Result<()> {
-        let start = match purpose {
-            Purpose::Import => {
-                self.manager()?;
-                self.import_start.clone()
+    fn move_by(&mut self, step: isize) {
+        match self.screen {
+            Screen::Campaigns => {
+                self.campaign = self
+                    .campaign
+                    .saturating_add_signed(step)
+                    .min(Campaign::ALL.len() - 1);
             }
-            Purpose::Install => self.install.clone().unwrap_or_else(locations::home),
-        };
-        let start = if start.is_dir() {
-            start
-        } else {
-            std::env::current_dir()?
-        };
-        self.browser = Some(Browser::new(purpose, &start)?);
-        Ok(())
+            Screen::Mods => {
+                self.selection = self
+                    .selection
+                    .saturating_add_signed(step)
+                    .min(self.mods().count());
+            }
+        }
     }
 
     fn handle(&mut self, key: KeyEvent) -> Result<bool> {
-        if self.job.is_some() {
-            return Ok(false);
-        }
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Char('Q')
+            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+        {
             return Ok(true);
         }
-        if let Some(overlay) = self.overlay.take() {
-            self.handle_overlay(overlay, key)?;
+        if let Some(input) = &mut self.path_input {
+            match key.code {
+                KeyCode::Esc => self.path_input = None,
+                KeyCode::Enter => {
+                    let root = locations::validate(Path::new(input.trim()))?;
+                    Manager::new(&root)?;
+                    self.install = Some(locations::save(&root)?);
+                    self.path_input = None;
+                    self.notice.clear();
+                    self.screen = Screen::Campaigns;
+                    self.refresh();
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    input.push(ch);
+                }
+                _ => (),
+            }
             return Ok(false);
         }
-        if key.code == KeyCode::Char('q') {
-            return Ok(true);
-        }
-        if self.browser.is_some() {
-            self.handle_browser(key.code)?;
-        } else {
-            self.handle_library(key.code)?;
+
+        match key.code {
+            KeyCode::Char('q') => return Ok(true),
+            KeyCode::Esc => match self.screen {
+                Screen::Campaigns => return Ok(true),
+                Screen::Mods => self.screen = Screen::Campaigns,
+            },
+            KeyCode::Down | KeyCode::Char('j' | 'J') => self.move_by(1),
+            KeyCode::Up | KeyCode::Char('k' | 'K') => self.move_by(-1),
+            KeyCode::Right | KeyCode::Char('l' | 'L')
+                if matches!(self.screen, Screen::Campaigns) =>
+            {
+                self.open_mods()
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => match self.screen {
+                Screen::Campaigns => self.open_mods(),
+                Screen::Mods if self.job.is_none() => self.activate()?,
+                Screen::Mods => (),
+            },
+            KeyCode::Char('r') if self.job.is_none() => {
+                self.notice.clear();
+                self.refresh();
+            }
+            KeyCode::Char('s') if self.job.is_none() => {
+                self.path_input = Some(String::new());
+                self.notice.clear();
+            }
+            _ => (),
         }
         Ok(false)
     }
 
-    fn handle_overlay(&mut self, overlay: Overlay, key: KeyEvent) -> Result<()> {
-        if key.code == KeyCode::Esc {
-            return Ok(());
-        }
-        match overlay {
-            Overlay::Help => (),
-            Overlay::Message { text, scroll } => {
-                let scroll = match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => scroll.saturating_add(1),
-                    KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-                    KeyCode::PageDown => scroll.saturating_add(8),
-                    KeyCode::PageUp => scroll.saturating_sub(8),
-                    KeyCode::Enter | KeyCode::Char('q') => return Ok(()),
-                    _ => scroll,
-                };
-                self.overlay = Some(Overlay::Message { text, scroll });
-            }
-            Overlay::Confirm(prompt, action) => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.start(action)?,
-                KeyCode::Char('n') | KeyCode::Char('N') => (),
-                _ => self.overlay = Some(Overlay::Confirm(prompt, action)),
-            },
-            Overlay::Filter(mut text) => {
-                if key.code == KeyCode::Enter {
-                    self.filter = text;
-                    self.selection = 0;
-                } else {
-                    edit(&mut text, key);
-                    self.overlay = Some(Overlay::Filter(text));
-                }
-            }
-            Overlay::Path(mut text) => {
-                if key.code == KeyCode::Enter {
-                    if let Err(error) = self.browser.as_mut().unwrap().open(Path::new(&text)) {
-                        self.status = format!("{error:#}");
-                        self.overlay = Some(Overlay::Path(text));
-                    }
-                } else {
-                    edit(&mut text, key);
-                    self.overlay = Some(Overlay::Path(text));
-                }
-            }
-        }
-        Ok(())
+    fn open_mods(&mut self) {
+        self.selection = 0;
+        self.screen = Screen::Mods;
     }
 
-    fn handle_library(&mut self, key: KeyCode) -> Result<()> {
-        match key {
-            KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
-            KeyCode::Char('g') => self.move_selection(isize::MIN),
-            KeyCode::Char('G') => self.move_selection(isize::MAX),
-            KeyCode::PageDown => self.move_selection(10),
-            KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::Char('h') | KeyCode::Left => self.move_campaign(-1),
-            KeyCode::Char('l') | KeyCode::Right => self.move_campaign(1),
-            KeyCode::Tab => {
-                let next = (self.campaign + 1) % Campaign::ALL.len();
-                self.move_campaign(next as isize - self.campaign as isize);
-            }
-            KeyCode::BackTab => {
-                let previous = (self.campaign + Campaign::ALL.len() - 1) % Campaign::ALL.len();
-                self.move_campaign(previous as isize - self.campaign as isize);
-            }
-            KeyCode::Enter => {
-                self.overlay = Some(match self.selected() {
-                    Some(package) => Overlay::Confirm(
-                        format!(
-                            "Activate {} for {}?\nClose StarCraft II before switching.",
-                            package.metadata.title(),
-                            package.campaign.name()
-                        ),
-                        Action::Activate(package.path.file_name().unwrap().to_owned()),
-                    ),
-                    None => Overlay::Confirm(
-                        format!(
-                            "Restore {} to default?\nClose StarCraft II before restoring.",
-                            self.campaign().name()
-                        ),
-                        Action::Reset,
-                    ),
-                });
-            }
-            KeyCode::Char('i') => self.open_browser(Purpose::Import)?,
-            KeyCode::Char('s') => self.open_browser(Purpose::Install)?,
-            KeyCode::Char('r') => {
-                self.manager()?;
-                self.refresh();
-                self.status = "Library refreshed.".to_owned();
-            }
-            KeyCode::Char('/') => {
-                self.overlay = Some(Overlay::Filter(self.filter.clone()));
-            }
-            KeyCode::Esc => {
-                self.filter.clear();
-                self.selection = 0;
-            }
-            KeyCode::Char('d') => {
-                if let Some(package) = self.selected() {
-                    self.overlay = Some(Overlay::Confirm(
-                        format!(
-                            "Remove {} from the library?\nThe active campaign stays installed.",
-                            package.metadata.title()
-                        ),
-                        Action::Remove(package.path.file_name().unwrap().to_owned()),
-                    ));
-                }
-            }
-            KeyCode::Char('!') if !self.issues.is_empty() => {
-                self.overlay = Some(Overlay::message(self.issues.join("\n\n")))
-            }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
-            _ => (),
-        }
-        Ok(())
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        self.selection = self
-            .selection
-            .saturating_add_signed(delta)
-            .min(self.packages_for(self.campaign()).count());
-    }
-
-    fn handle_browser(&mut self, key: KeyCode) -> Result<()> {
-        let browser = self.browser.as_mut().unwrap();
-        let importing = browser.purpose == Purpose::Import;
-        match key {
-            KeyCode::Esc => self.browser = None,
-            KeyCode::Char('j') | KeyCode::Down => browser.move_by(1),
-            KeyCode::Char('k') | KeyCode::Up => browser.move_by(-1),
-            KeyCode::Char('g') => browser.move_by(isize::MIN),
-            KeyCode::Char('G') => browser.move_by(isize::MAX),
-            KeyCode::PageDown => browser.move_by(10),
-            KeyCode::PageUp => browser.move_by(-10),
-            KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => browser.up()?,
-            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
-                if let Some(path) = browser.current().map(Path::to_owned) {
-                    if path.is_dir() {
-                        browser.open(&path)?;
-                    } else if key == KeyCode::Enter && importing {
-                        self.start_import(false)?;
-                    }
-                }
-            }
-            KeyCode::Char(' ') if importing => {
-                if let Some(path) = browser.current().map(Path::to_owned) {
-                    if !browser.marked.remove(&path) {
-                        browser.marked.insert(path);
-                    }
-                    browser.move_by(1);
-                }
-            }
-            KeyCode::Char('i') if importing => self.start_import(false)?,
-            KeyCode::Char('I') if importing => self.start_import(true)?,
-            KeyCode::Char('i') if !importing => {
-                let manager = Manager::new(&browser.cwd)?;
-                locations::save(&manager.root)?;
-                self.status = format!("Using {}", manager.root.display());
-                self.install = Some(manager.root);
-                self.selection = 0;
-                self.filter.clear();
-                self.browser = None;
-                self.refresh();
-            }
-            KeyCode::Char(':') => self.overlay = Some(Overlay::Path(String::new())),
-            KeyCode::Char('.') => browser.toggle_hidden()?,
-            KeyCode::Char('~') => browser.open(&locations::home())?,
-            KeyCode::Tab if !importing => browser.next_install()?,
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
-            _ => (),
-        }
-        Ok(())
-    }
-
-    fn start_import(&mut self, current_dir: bool) -> Result<()> {
-        let browser = self.browser.as_ref().unwrap();
-        let paths = if current_dir {
-            vec![browser.cwd.clone()]
-        } else if browser.marked.is_empty() {
-            vec![
-                browser
-                    .current()
-                    .context("Select a ZIP or campaign folder.")?
-                    .to_owned(),
-            ]
+    fn activate(&mut self) -> Result<()> {
+        let root = self.manager()?.root;
+        let campaign = self.campaign().to_string();
+        // The CLI operation can finish its transaction after the TUI exits.
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .arg("--game-dir")
+            .arg(root)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let notice = if let Some(package) = self.selected_mod() {
+            command.args(["activate", "--campaign", &campaign, "--"]);
+            command.arg(package.path.file_name().unwrap());
+            "Activating campaign…"
         } else {
-            browser.marked.iter().cloned().collect()
+            command.args(["reset", &campaign]);
+            "Restoring campaign…"
         };
-        self.import_start = browser.cwd.clone();
-        self.start(Action::Import(paths))?;
-        self.browser = None;
-        Ok(())
-    }
-
-    fn start(&mut self, action: Action) -> Result<()> {
-        let manager = self.manager()?;
-        let campaign = self.campaign();
-        self.status = match &action {
-            Action::Import(_) => "Importing packages…",
-            Action::Activate(_) => "Activating campaign…",
-            Action::Reset => "Restoring campaign…",
-            Action::Remove(_) => "Removing package…",
-        }
-        .to_owned();
+        let child = command.spawn()?;
+        self.notice = notice.into();
         self.job = Some(thread::spawn(move || {
-            let mut selected = None;
-            let message = match action {
-                Action::Import(paths) => {
-                    let mut titles = Vec::new();
-                    let mut errors = Vec::new();
-                    for path in paths {
-                        match manager.import(&path) {
-                            Ok(package) => {
-                                titles.push(package.metadata.title().to_owned());
-                                selected = Some((package.campaign, package.path));
-                            }
-                            Err(error) => errors.push(format!("{}: {error:#}", path.display())),
-                        }
-                    }
-                    if !errors.is_empty() {
-                        bail!(
-                            "Imported {} package(s).\n\n{}",
-                            titles.len(),
-                            errors.join("\n\n")
-                        );
-                    }
-                    format!("Imported {}.", titles.join(", "))
+            let output = child.wait_with_output()?;
+            if !output.status.success() {
+                let error = String::from_utf8_lossy(&output.stderr);
+                if error.trim().is_empty() {
+                    bail!("Campaign operation ended with {}.", output.status);
                 }
-                Action::Activate(name) => format!(
-                    "Activated {}.",
-                    manager.activate(&name, Some(campaign))?.title()
-                ),
-                Action::Reset => {
-                    manager.reset(campaign)?;
-                    format!("Restored {} to default.", campaign.name())
-                }
-                Action::Remove(name) => {
-                    format!("Removed {}.", manager.remove_package(&name)?.title())
-                }
-            };
-            Ok(Outcome { message, selected })
+                bail!("{}", error.trim());
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         }));
         Ok(())
     }
@@ -468,54 +265,12 @@ impl App {
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
         }
-        let job = self.job.take().unwrap();
+        self.notice = match self.job.take().unwrap().join() {
+            Ok(Ok(message)) => message,
+            Ok(Err(error)) => format!("{error:#}"),
+            Err(_) => "The campaign operation stopped unexpectedly.".to_owned(),
+        };
         self.refresh();
-        match job.join() {
-            Ok(Ok(outcome)) => {
-                self.status = outcome.message;
-                if let Some((campaign, path)) = outcome.selected {
-                    self.move_campaign(
-                        Campaign::ALL
-                            .iter()
-                            .position(|item| *item == campaign)
-                            .unwrap() as isize
-                            - self.campaign as isize,
-                    );
-                    self.filter.clear();
-                    let selection = self
-                        .packages_for(campaign)
-                        .position(|package| package.path == path)
-                        .map_or(0, |index| index + 1);
-                    self.selection = selection;
-                }
-            }
-            Ok(Err(error)) => {
-                self.status = "Campaign operation failed.".to_owned();
-                self.overlay = Some(Overlay::message(format!("{error:#}")));
-            }
-            Err(_) => {
-                self.overlay = Some(Overlay::message(
-                    "The campaign operation stopped unexpectedly.".to_owned(),
-                ))
-            }
-        }
-    }
-}
-
-fn edit(text: &mut String, key: KeyEvent) {
-    match key.code {
-        KeyCode::Backspace => {
-            text.pop();
-        }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-        KeyCode::Char(ch)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            text.push(ch)
-        }
-        _ => (),
     }
 }
 
@@ -531,10 +286,6 @@ pub fn run() -> Result<()> {
         .and_then(|()| event_loop(&mut terminal, &mut app));
     let paste_restored = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
-    // Let transactions finish even if the terminal disconnects mid-operation.
-    if let Some(job) = app.job.take() {
-        let _ = job.join();
-    }
     result?;
     paste_restored?;
     Ok(restored?)
@@ -544,18 +295,18 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     loop {
         app.complete_job();
         terminal.draw(|frame| view::draw(frame, app))?;
-        if app.job.is_some() && !event::poll(Duration::from_millis(150))? {
+        if app.job.is_some() && !event::poll(Duration::from_millis(100))? {
             continue;
         }
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle(key) {
                 Ok(true) => return Ok(()),
                 Ok(false) => (),
-                Err(error) => app.overlay = Some(Overlay::message(format!("{error:#}"))),
+                Err(error) => app.notice = format!("{error:#}"),
             },
             Event::Paste(paste) => {
-                if let Some(Overlay::Filter(text) | Overlay::Path(text)) = &mut app.overlay {
-                    text.extend(paste.chars().filter(|ch| !ch.is_control()));
+                if let Some(input) = &mut app.path_input {
+                    input.extend(paste.chars().filter(|ch| !ch.is_control()));
                 }
             }
             _ => (),

@@ -13,8 +13,10 @@ use clap::{Parser, Subcommand};
 use crate::{campaign::Campaign, manager::Manager};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about, bin_name = invoked_name())]
 struct Cli {
+    #[arg(long, hide = true)]
+    game_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -42,12 +44,27 @@ enum Command {
     /// List the campaign packages available to activate
     Library,
     /// Apply a package from the library by its package name
-    Activate { package: OsString },
+    Activate {
+        #[arg(long)]
+        campaign: Option<Campaign>,
+        package: OsString,
+    },
     /// Remove a package from the library
     Remove { package: OsString },
 }
 
-fn run(command: Command) -> Result<()> {
+fn invoked_name() -> &'static str {
+    if std::env::args_os()
+        .next()
+        .is_some_and(|path| std::path::Path::new(&path).file_name() == Some("sc2-ccm".as_ref()))
+    {
+        "sc2-ccm"
+    } else {
+        "sc2ccm"
+    }
+}
+
+fn run(command: Command, game_dir: Option<PathBuf>) -> Result<()> {
     let command = match command {
         Command::Tui => return tui::run(),
         Command::Dir { path } => {
@@ -61,7 +78,11 @@ fn run(command: Command) -> Result<()> {
         command => command,
     };
 
-    let manager = Manager::new(&locations::resolve()?)?;
+    let root = match game_dir {
+        Some(path) => path,
+        None => locations::resolve()?,
+    };
+    let manager = Manager::new(&root)?;
     match command {
         Command::List => {
             for campaign in Campaign::ALL {
@@ -104,8 +125,8 @@ fn run(command: Command) -> Result<()> {
                 eprintln!("sc2ccm: {error}");
             }
         }
-        Command::Activate { package } => {
-            let info = manager.activate(&package, None)?;
+        Command::Activate { campaign, package } => {
+            let info = manager.activate(&package, campaign)?;
             println!("Activated {}.", info.title());
         }
         Command::Remove { package } => {
@@ -118,7 +139,8 @@ fn run(command: Command) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command.unwrap_or(Command::Tui)) {
+    let cli = Cli::parse();
+    match run(cli.command.unwrap_or(Command::Tui), cli.game_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("sc2ccm: {error:#}");
