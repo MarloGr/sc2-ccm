@@ -1,7 +1,7 @@
 # Local source package. Run ../scripts/prepare-package to regenerate the archive.
 # For AUR publication, use the project's release URL and published archive.
 pkgname=sc2ccm
-pkgver=0.2.0
+pkgver=1.0.0
 pkgrel=3
 pkgdesc='Terminal manager for StarCraft II custom campaigns'
 arch=('x86_64' 'aarch64')
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'fzf')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('16c98d697d9869e2b79416644f9c493beb85bdfa9a60ba338bd0ccf0883921e0')
+sha256sums=('2162f549a7c8a4cea96b487e0c8faf973a74799d9bb24bd53d7c27cab40807aa')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
