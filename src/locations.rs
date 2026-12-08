@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::files::{child, entries};
+use crate::files::{child, entries, name_is};
 
 #[derive(Debug)]
 pub struct Unavailable;
@@ -46,8 +46,15 @@ pub fn validate(path: &Path) -> Result<PathBuf> {
     let location = path
         .canonicalize()
         .with_context(|| format!("Opening {}", path.display()))?;
-    let location = if location.is_file() && crate::files::name_is(&location, "StarCraft II.exe") {
-        location.parent().unwrap().to_path_buf()
+    let location = if location.is_file() {
+        executable_root(&location)
+            .with_context(|| {
+                format!(
+                    "Select a StarCraft II game executable: {}",
+                    location.display()
+                )
+            })?
+            .to_path_buf()
     } else {
         location
     };
@@ -60,44 +67,19 @@ pub fn validate(path: &Path) -> Result<PathBuf> {
     Ok(location)
 }
 
-pub fn find_near(path: &Path) -> Result<PathBuf> {
-    if path.as_os_str().is_empty() {
-        return Err(Unavailable.into());
+fn executable_root(path: &Path) -> Option<&Path> {
+    let folder = path.parent()?;
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    match name.as_str() {
+        "starcraft ii.exe" => Some(folder),
+        "sc2switcher.exe" if name_is(folder, "Support") => folder.parent(),
+        "sc2switcher_x64.exe" if name_is(folder, "Support64") => folder.parent(),
+        "sc2.exe" | "sc2_x64.exe" => folder
+            .parent()
+            .filter(|versions| name_is(versions, "Versions"))?
+            .parent(),
+        _ => None,
     }
-    let path = std::path::absolute(expand(path))?;
-    let path = path.canonicalize().unwrap_or(path);
-    if let Ok(location) = validate(&path) {
-        return Ok(location);
-    }
-
-    let mut descendants = vec![path.clone()];
-    let mut ancestors = path.ancestors().skip(1);
-    for depth in 1..=2 {
-        descendants = descendants
-            .iter()
-            .flat_map(|directory| entries(directory).unwrap_or_default())
-            .filter(|entry| entry.is_dir())
-            .collect();
-        let matches: BTreeSet<_> = ancestors
-            .next()
-            .into_iter()
-            .chain(descendants.iter().map(PathBuf::as_path))
-            .filter_map(|candidate| validate(candidate).ok())
-            .collect();
-        match matches.len() {
-            0 => (),
-            1 => return Ok(matches.into_iter().next().unwrap()),
-            _ => {
-                let locations: Vec<_> = matches.iter().map(|path| path.to_string_lossy()).collect();
-                bail!(
-                    "Multiple StarCraft II installations found at distance {depth} from {}. Specify one of these paths:\n{}",
-                    path.display(),
-                    locations.join("\n")
-                );
-            }
-        }
-    }
-    Err(Unavailable.into())
 }
 
 fn wine_installations(prefix: &Path) -> BTreeSet<PathBuf> {

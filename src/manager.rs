@@ -249,6 +249,22 @@ impl Manager {
         let (payload_path, campaign, metadata) = payload(&staged, None)?;
         validate_payload(&staged, &payload_path, campaign)?;
 
+        let (packages, _) = manager.library()?;
+        if let Some(existing) = packages
+            .iter()
+            .find(|package| metadata.same_fields(&package.metadata))
+        {
+            let version = metadata
+                .get("version")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("unknown");
+            bail!(
+                "Duplicate mod: {} (version {version}) already exists in the library as {}.",
+                metadata.title(),
+                existing.path.file_name().unwrap().to_string_lossy()
+            );
+        }
+
         fs::create_dir_all(&library)?;
         let mut dest = child(&library, &basename)?;
         let mut suffix = 2;

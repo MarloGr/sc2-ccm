@@ -23,12 +23,12 @@ impl Campaign {
         }
     }
 
-    pub fn marker(self) -> &'static str {
+    pub fn abbreviation(self) -> &'static str {
         match self {
-            Self::Wol => "W",
-            Self::Hots => "H",
-            Self::Lotv => "L",
-            Self::Nco => "N",
+            Self::Wol => "WoL",
+            Self::Hots => "HotS",
+            Self::Lotv => "LotV",
+            Self::Nco => "NCO",
         }
     }
 
@@ -102,6 +102,14 @@ impl Metadata {
 
     pub fn fields(&self) -> &[(String, String)] {
         &self.0
+    }
+
+    pub fn same_fields(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .all(|(key, value)| other.get(key) == Some(value.as_str()))
     }
 }
 

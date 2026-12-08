@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::{App, Installed, Screen};
-use crate::campaign::Campaign;
+use crate::campaign::{Campaign, Metadata};
 
 // gitin uses the normal ANSI palette, leaving brackets and faint labels at the default foreground.
 const ACCENT: Style = Style::new().fg(Color::Indexed(6));
@@ -18,40 +18,41 @@ const MUTED: Style = Style::new().add_modifier(Modifier::DIM);
 const KEY: Style = Style::new().fg(Color::Indexed(3));
 const ACTIVE: Style = Style::new().fg(Color::Indexed(2));
 const ON_ERROR: Style = Style::new().fg(Color::Indexed(1));
+const BLIZZARD: &str = "Blizzard Entertainment";
 
 pub(super) fn draw(frame: &mut Frame, app: &App) {
-    let area = frame.area();
+    let mut area = frame.area();
+    let errors: Vec<_> = app
+        .last_error
+        .iter()
+        .flat_map(|message| message.lines())
+        .filter(|message| !message.trim().is_empty())
+        .map(|message| Line::from(Span::styled(clean(message), ON_ERROR)))
+        .collect();
+    let width = usize::from(area.width.max(1));
+    let error_height = errors
+        .iter()
+        .map(|line| line.width().div_ceil(width))
+        .sum::<usize>()
+        .min(3)
+        .min(usize::from(area.height.saturating_sub(2))) as u16;
+    if error_height > 0 {
+        area.height -= error_height;
+        frame.render_widget(
+            Paragraph::new(errors).wrap(Wrap { trim: true }),
+            Rect::new(area.x, area.y + area.height, area.width, error_height),
+        );
+    }
     if app.show_help {
         draw_help(frame, area);
         return;
     }
     let mut lines = Vec::new();
-    if let Some(input) = &app.path_input {
-        lines.push(Line::from(Span::styled("StarCraft II folder", MUTED)));
-        lines.push(Line::from(vec![
-            Span::styled(clean(input), TEXT),
-            Span::styled("█", MUTED),
-        ]));
-        lines.push(Line::from(Span::styled("Enter  Save    Esc  Back", MUTED)));
-    } else {
-        match app.screen {
-            Screen::Campaigns => campaigns(&mut lines, app, area),
-            Screen::Mods => mods(&mut lines, app, area),
-        }
+    match app.screen {
+        Screen::Campaigns => campaigns(&mut lines, app, area),
+        Screen::Mods => mods(&mut lines, app, area),
     }
-    for (message, style) in [(&app.notice, TEXT), (&app.library_issue, ON_ERROR)] {
-        if !message.trim().is_empty() {
-            lines.push(Line::default());
-            lines.extend(
-                message
-                    .trim()
-                    .lines()
-                    .map(|line| Line::from(Span::styled(clean(line), style))),
-            );
-        }
-    }
-
-    // List rows stay on one line like gitin. Descriptions and notices can wrap.
+    // List rows stay on one line like gitin. Descriptions can wrap.
     let list_len = lines
         .iter()
         .position(|line| line.spans.is_empty())
@@ -75,13 +76,14 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
 
 fn draw_help(frame: &mut Frame, area: Rect) {
     let mut lines: Vec<_> = [
-        ("back", "←, Esc"),
+        ("back", "← (h), Esc"),
         ("change game folder", "s"),
         ("delete mod", "d, Del"),
+        ("import mod", "i"),
         ("navigation", "↓ ↑ (j, k)"),
         ("open campaign", "→ (l)"),
         ("quit", "q, Q"),
-        ("reload library", "r"),
+        ("refresh library", "r"),
         ("select", "Enter, Space"),
     ]
     .into_iter()
@@ -100,15 +102,18 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+fn menu_title(title: &'static str, app: &App) -> Line<'static> {
+    let mut line = Line::from(Span::styled(title, MUTED));
+    if app.refresh_flash_until.is_some() {
+        line.push_span(Span::styled(" ↻", TEXT));
+    }
+    line
+}
+
 fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
-    lines.push(Line::from(Span::styled("Campaigns", MUTED)));
-    let visible = usize::from(area.height.saturating_sub(4)).clamp(1, Campaign::ALL.len());
+    lines.push(menu_title("Campaigns", app));
+    let visible = usize::from(area.height.saturating_sub(5)).clamp(1, Campaign::ALL.len());
     let start = app.campaign.saturating_sub(visible - 1);
-    let width = Campaign::ALL
-        .iter()
-        .map(|campaign| campaign.name().len())
-        .max()
-        .unwrap_or_default();
     for (index, campaign) in Campaign::ALL
         .into_iter()
         .enumerate()
@@ -130,7 +135,7 @@ fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
         };
         let mut line = row(
             index == app.campaign,
-            format!("{:<width$}", campaign.name()),
+            Span::styled(format!("{:<4}", campaign.abbreviation()), ACCENT),
         );
         if !comment.is_empty() {
             line.push_span(Span::raw(" "));
@@ -138,16 +143,12 @@ fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
         }
         lines.push(line);
     }
-    let author = match &app.active[app.campaign] {
-        Some(Installed::Default) => "Blizzard Entertainment",
-        Some(Installed::Custom { metadata, .. }) => metadata.get("author").unwrap_or_default(),
-        None => "",
-    };
     lines.push(Line::default());
-    lines.push(Line::from(vec![
-        Span::styled("Author ", MUTED),
-        Span::styled(clean(author), TEXT),
-    ]));
+    lines.extend(match &app.active[app.campaign] {
+        Some(Installed::Default) => metadata_lines(None, BLIZZARD),
+        Some(Installed::Custom { metadata, .. }) => metadata_lines(Some(metadata), ""),
+        None => metadata_lines(None, ""),
+    });
     lines.push(Line::from(Span::styled(
         format!("{} Mods", app.mods().count()),
         MUTED,
@@ -155,10 +156,9 @@ fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
 }
 
 fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
-    lines.push(Line::from(Span::styled("Mods", MUTED)));
-    let visible = usize::from(area.height.saturating_sub(4)).clamp(1, 5);
+    lines.push(menu_title("Mods", app));
+    let visible = usize::from(area.height.saturating_sub(5)).clamp(1, 5);
     let start = app.selection.saturating_sub(visible - 1);
-    let marker = app.campaign().marker();
     let installed = &app.active[app.campaign];
     for (index, package) in std::iter::once(None)
         .chain(app.mods().map(Some))
@@ -166,12 +166,6 @@ fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
         .skip(start)
         .take(visible)
     {
-        let mut line = row(index == app.selection, marker);
-        line.push_span(Span::raw(" "));
-        line.push_span(Span::styled(
-            clean(package.map_or("Default", |item| item.metadata.title())),
-            TEXT,
-        ));
         let active = match (package, installed) {
             (None, Some(Installed::Default)) => true,
             (
@@ -183,9 +177,17 @@ fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
             ) => item.path == *path,
             _ => false,
         };
-        if active {
-            line.push_span(Span::styled(" *", ACTIVE));
-        }
+        let marker = if active {
+            Span::styled("*", ACTIVE)
+        } else {
+            Span::raw(" ")
+        };
+        let mut line = row(index == app.selection, marker);
+        line.push_span(Span::raw(" "));
+        line.push_span(Span::styled(
+            clean(package.map_or("Default", |item| item.metadata.title())),
+            TEXT,
+        ));
         if index == app.selection && app.delete_staged {
             line.spans.insert(0, Span::raw("  "));
             for span in &mut line.spans {
@@ -195,9 +197,12 @@ fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
         lines.push(line);
     }
     lines.push(Line::default());
-    if let Some(package) = app.selected_mod() {
-        let version = package.metadata.get("version").unwrap_or_default();
-        lines.push(Line::from(Span::styled(clean(version), MUTED)));
+    let selected = app.selected_mod();
+    lines.extend(metadata_lines(
+        selected.map(|package| &package.metadata),
+        BLIZZARD,
+    ));
+    if let Some(package) = selected {
         let description = if app.delete_staged {
             Span::styled("Confirm deletion?", ON_ERROR)
         } else {
@@ -208,7 +213,31 @@ fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
     }
 }
 
-fn row(selected: bool, tag: impl Into<Cow<'static, str>>) -> Line<'static> {
+fn metadata_lines<'a>(
+    metadata: Option<&'a Metadata>,
+    fallback_author: &'a str,
+) -> impl Iterator<Item = Line<'a>> {
+    let author = metadata.map_or(fallback_author, |info| {
+        info.get("author").unwrap_or_default()
+    });
+    let version = metadata
+        .and_then(|info| info.get("version"))
+        .filter(|value| !value.is_empty());
+    [
+        Some(("Author ", author)),
+        version.map(|value| ("Version ", value)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(label, value)| {
+        Line::from(vec![
+            Span::styled(label, MUTED),
+            Span::styled(clean(value), TEXT),
+        ])
+    })
+}
+
+fn row(selected: bool, tag: Span<'static>) -> Line<'static> {
     Line::from(vec![
         if selected {
             Span::styled("> ", ACCENT)
@@ -216,7 +245,7 @@ fn row(selected: bool, tag: impl Into<Cow<'static, str>>) -> Line<'static> {
             Span::styled("  ", TEXT)
         },
         Span::raw("["),
-        Span::styled(tag, ACCENT),
+        tag,
         Span::raw("]"),
     ])
 }

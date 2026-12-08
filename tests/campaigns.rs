@@ -149,10 +149,14 @@ fn switching_cleans_maps_and_replaces_packed_dependencies_with_unpacked_dependen
             ("bundle/inside.SC2Mod", "dep"),
         ],
     );
-    let second = game.zip(
-        "second",
-        "wol",
+    let second = game.temp.path().join("second");
+    write_zip(
+        &second,
         &[
+            (
+                "bundle/metadata.txt",
+                "title=Test wol\ncampaign=wol\nversion=1.3\n",
+            ),
             ("shared.SC2Mod/data", "unpacked"),
             ("bundle/map.SC2Map/data", "map"),
         ],
@@ -242,11 +246,15 @@ fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
     fs::create_dir(&source).unwrap();
     fs::write(source.join("metadata.txt"), "title=Folder\ncampaign=wol\n").unwrap();
     fs::write(source.join("mission.SC2Map"), "map").unwrap();
-    game.ok(&[
-        "--import",
-        source.to_str().unwrap(),
-        source.to_str().unwrap(),
-    ]);
+    game.ok(&["--import", source.to_str().unwrap()]);
+    game.fails(&["--import", source.to_str().unwrap()], "Duplicate mod");
+    assert!(!game.at("Maps/CustomCampaigns/Payload (2)").exists());
+    fs::write(
+        source.join("metadata.txt"),
+        "title=Folder\ncampaign=wol\nversion=2\n",
+    )
+    .unwrap();
+    game.ok(&["--import", source.to_str().unwrap()]);
     assert!(
         game.at("Maps/CustomCampaigns/Payload/metadata.txt")
             .is_file()
@@ -261,6 +269,33 @@ fn folder_import_keeps_the_original_and_uses_a_new_name_on_collision() {
         fs::read_to_string(game.at("Maps/Campaign/mission.SC2Map")).unwrap(),
         "map"
     );
+}
+
+#[test]
+fn import_rejects_matching_metadata_in_an_existing_library_zip() {
+    let game = TestGame::new();
+    let existing = game.at("Maps/CustomCampaigns/Existing.zip");
+    fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    write_zip(
+        &existing,
+        &[("metadata.txt", "title=Test mod\ncampaign=wol\nversion=1\n")],
+    );
+    let incoming = game.temp.path().join("Incoming.zip");
+    write_zip(
+        &incoming,
+        &[
+            (
+                "wrapper/metadata.txt",
+                "\u{feff}VERSION = 1\r\nTITLE= Test mod\r\nCampaign=wol\r\n",
+            ),
+            ("wrapper/mission.SC2Map", "a different map"),
+        ],
+    );
+    game.fails(
+        &["--import", incoming.to_str().unwrap()],
+        "Duplicate mod: Test mod (version 1) already exists in the library as Existing.zip",
+    );
+    assert_eq!(fs::read_dir(existing.parent().unwrap()).unwrap().count(), 1);
 }
 
 #[test]
@@ -480,32 +515,43 @@ fn discovers_custom_wine_paths_from_the_registry() {
 }
 
 #[test]
-fn source_searches_two_levels_up_and_down_and_reports_ties() {
+fn source_requires_the_exact_installation_path() {
     let game = TestGame::new();
     let nearby = game.root.join("Versions/Base123");
     let executable = game.root.join("StarCraft II.exe");
     fs::create_dir_all(&nearby).unwrap();
-    let parent = game.root.parent().unwrap().parent().unwrap();
-    for path in [nearby.as_path(), parent, executable.as_path()] {
+    let parent = game.root.parent().unwrap();
+    for path in [nearby.as_path(), parent] {
+        game.fails(
+            &["--source", path.to_str().unwrap()],
+            "Select the folder containing StarCraft II.exe",
+        );
+    }
+    assert_eq!(
+        game.ok(&["--source", executable.to_str().unwrap()]).trim(),
+        game.root.to_str().unwrap()
+    );
+    assert_eq!(game.ok(&["-s"]).trim(), game.root.to_str().unwrap());
+}
+
+#[test]
+fn source_resolves_the_game_root_from_recognized_executables() {
+    let game = TestGame::new();
+    for relative in ["Versions/Base123/SC2_x64.exe", "Support/SC2Switcher.exe"] {
+        let executable = game.at(relative);
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        File::create(&executable).unwrap();
         assert_eq!(
-            game.ok(&["--source", path.to_str().unwrap()]).trim(),
+            game.ok(&["--source", executable.to_str().unwrap()]).trim(),
             game.root.to_str().unwrap()
         );
     }
 
-    let too_deep = nearby.join("deeper");
-    fs::create_dir(&too_deep).unwrap();
+    let unrelated = game.at("StarCraft II Editor.exe");
+    File::create(&unrelated).unwrap();
     game.fails(
-        &["-s", too_deep.to_str().unwrap()],
-        "within two directory levels",
-    );
-
-    let other = parent.join("second/StarCraft II");
-    fs::create_dir_all(&other).unwrap();
-    File::create(other.join("StarCraft II.exe")).unwrap();
-    game.fails(
-        &["--source", parent.to_str().unwrap()],
-        "Multiple StarCraft II installations found at distance 2",
+        &["--source", unrelated.to_str().unwrap()],
+        "Select a StarCraft II game executable",
     );
     assert_eq!(game.ok(&["-s"]).trim(), game.root.to_str().unwrap());
 }

@@ -1,21 +1,19 @@
+mod picker;
 mod view;
 
 use std::{
     io::{self, IsTerminal},
     os::unix::process::CommandExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail, ensure};
 use crossterm::{
     cursor::Show,
-    event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers,
-    },
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, size},
 };
@@ -23,7 +21,6 @@ use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport, backend::Cro
 
 use crate::{
     campaign::{Campaign, Metadata, Package},
-    locations,
     manager::{Active, Manager},
 };
 
@@ -48,11 +45,10 @@ struct App {
     delete_staged: bool,
     packages: Vec<Package>,
     active: [Option<Installed>; 4],
-    path_input: Option<String>,
     show_help: bool,
-    notice: String,
-    library_issue: String,
-    job: Option<JoinHandle<Result<String>>>,
+    refresh_flash_until: Option<Instant>,
+    last_error: Option<String>,
+    job: Option<JoinHandle<Result<()>>>,
 }
 
 impl App {
@@ -65,10 +61,9 @@ impl App {
             delete_staged: false,
             packages: Vec::new(),
             active: std::array::from_fn(|_| None),
-            path_input: None,
             show_help: false,
-            notice: String::new(),
-            library_issue: String::new(),
+            refresh_flash_until: None,
+            last_error: None,
             job: None,
         };
         app.refresh();
@@ -92,19 +87,21 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        self.last_error = None;
         self.delete_staged = false;
         let selected = self.selected_mod().map(|package| package.path.clone());
         self.packages.clear();
         self.active = std::array::from_fn(|_| None);
-        self.library_issue.clear();
 
         let result = Manager::new(&self.install).map(|manager| {
             match manager.library() {
-                Ok((packages, issues)) => {
+                Ok((packages, mut errors)) => {
                     self.packages = packages;
-                    self.library_issue = issues.join("\n");
+                    if let Some(error) = errors.pop() {
+                        self.last_error = Some(error);
+                    }
                 }
-                Err(error) => self.library_issue = format!("{error:#}"),
+                Err(error) => self.last_error = Some(format!("{error:#}")),
             }
 
             for (index, campaign) in Campaign::ALL.into_iter().enumerate() {
@@ -115,15 +112,14 @@ impl App {
                         package: package.map(|item| item.path.clone()),
                     }),
                     Err(error) => {
-                        use std::fmt::Write as _;
-                        let _ = write!(self.library_issue, "\n{}: {error:#}", campaign.name());
+                        self.last_error = Some(format!("{}: {error:#}", campaign.name()));
                         None
                     }
                 };
             }
         });
         if let Err(error) = result {
-            self.library_issue = format!("{error:#}");
+            self.last_error = Some(format!("{error:#}"));
         }
         self.selection = selected
             .and_then(|path| self.mods().position(|package| package.path == path))
@@ -131,18 +127,14 @@ impl App {
     }
 
     fn move_by(&mut self, step: isize) {
+        let wrap =
+            |index: usize, len: usize| (index as isize + step).rem_euclid(len as isize) as usize;
         match self.screen {
             Screen::Campaigns => {
-                self.campaign = self
-                    .campaign
-                    .saturating_add_signed(step)
-                    .min(Campaign::ALL.len() - 1);
+                self.campaign = wrap(self.campaign, Campaign::ALL.len());
             }
             Screen::Mods => {
-                let selection = self
-                    .selection
-                    .saturating_add_signed(step)
-                    .min(self.mods().count());
+                let selection = wrap(self.selection, self.mods().count() + 1);
                 if selection != self.selection {
                     self.selection = selection;
                     self.delete_staged = false;
@@ -151,7 +143,7 @@ impl App {
         }
     }
 
-    fn handle(&mut self, key: KeyEvent) -> Result<bool> {
+    fn handle(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<bool> {
         if key.code == KeyCode::Char('Q')
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
@@ -163,41 +155,15 @@ impl App {
             }
             return Ok(false);
         }
-        if let Some(input) = &mut self.path_input {
-            match key.code {
-                KeyCode::Esc => self.path_input = None,
-                KeyCode::Enter => {
-                    let root = locations::find_near(Path::new(input.trim()))?;
-                    Manager::new(&root)?;
-                    self.install = locations::save(&root)?;
-                    self.path_input = None;
-                    self.notice.clear();
-                    self.screen = Screen::Campaigns;
-                    self.refresh();
-                }
-                KeyCode::Backspace => {
-                    input.pop();
-                }
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    input.push(ch);
-                }
-                _ => (),
-            }
-            return Ok(false);
-        }
-
         match key.code {
             KeyCode::Char('q') => return Ok(true),
             KeyCode::Char('?') if key.kind == KeyEventKind::Press => self.show_help = true,
-            KeyCode::Esc | KeyCode::Left if matches!(self.screen, Screen::Mods) => {
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h' | 'H')
+                if matches!(self.screen, Screen::Mods) =>
+            {
                 self.screen = Screen::Campaigns;
                 self.delete_staged = false;
             }
-            KeyCode::Esc => return Ok(true),
             KeyCode::Down | KeyCode::Char('j' | 'J') => self.move_by(1),
             KeyCode::Up | KeyCode::Char('k' | 'K') => self.move_by(-1),
             KeyCode::Right | KeyCode::Char('l' | 'L')
@@ -222,17 +188,17 @@ impl App {
                     self.run_mod_action(true)?;
                 } else {
                     self.delete_staged = true;
-                    self.notice.clear();
                 }
             }
             KeyCode::Char('r') if self.job.is_none() => {
-                self.notice.clear();
                 self.refresh();
+                self.refresh_flash_until = Some(Instant::now() + Duration::from_millis(500));
             }
             KeyCode::Char('s') if self.job.is_none() => {
-                self.delete_staged = false;
-                self.path_input = Some(String::new());
-                self.notice.clear();
+                self.open_picker(terminal, picker::Mode::Source)?;
+            }
+            KeyCode::Char('i') if self.job.is_none() => {
+                self.open_picker(terminal, picker::Mode::Import)?;
             }
             _ => (),
         }
@@ -245,6 +211,27 @@ impl App {
         self.screen = Screen::Mods;
     }
 
+    fn open_picker(&mut self, terminal: &mut DefaultTerminal, mode: picker::Mode) -> Result<()> {
+        self.delete_staged = false;
+        let frame = terminal.draw(|frame| frame.set_cursor_position(frame.area().as_position()))?;
+        let height = frame.buffer.area.height;
+        disable_raw_mode()?;
+        let picked = mode.pick(&self.install, height, self.last_error.as_deref());
+        enable_raw_mode()?;
+
+        match picked? {
+            picker::Selection::Source(root) => {
+                self.install = root;
+                self.screen = Screen::Campaigns;
+                self.refresh();
+            }
+            picker::Selection::Imported => self.refresh(),
+            picker::Selection::Cancelled(Some(error)) => self.last_error = Some(error),
+            picker::Selection::Cancelled(None) => (),
+        }
+        Ok(())
+    }
+
     fn run_mod_action(&mut self, delete: bool) -> Result<()> {
         let campaign = self.campaign().to_string();
         // The CLI operation can finish its transaction after the TUI exits.
@@ -254,24 +241,17 @@ impl App {
             .arg(&self.install)
             .process_group(0)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let notice = if let Some(package) = self.selected_mod() {
-            let (flag, message) = if delete {
-                ("--delete", "Deleting mod…")
-            } else {
-                ("--apply", "Activating campaign…")
-            };
+        if let Some(package) = self.selected_mod() {
+            let flag = if delete { "--delete" } else { "--apply" };
             command.args([flag, "--campaign", &campaign, "--"]);
             command.arg(package.path.file_name().unwrap());
-            message
         } else {
             command.args(["--restore", &campaign]);
-            "Restoring campaign…"
-        };
+        }
         let child = command.spawn()?;
         self.delete_staged = false;
-        self.notice = notice.into();
         self.job = Some(thread::spawn(move || {
             let output = child.wait_with_output()?;
             if !output.status.success() {
@@ -281,7 +261,7 @@ impl App {
                 }
                 bail!("{}", error.trim());
             }
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            Ok(())
         }));
         Ok(())
     }
@@ -290,12 +270,15 @@ impl App {
         if !self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
         }
-        self.notice = match self.job.take().unwrap().join() {
-            Ok(Ok(message)) => message,
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(_) => "The campaign operation stopped unexpectedly.".to_owned(),
-        };
+        let result = self.job.take().unwrap().join();
         self.refresh();
+        match result {
+            Ok(Ok(())) => (),
+            Ok(Err(error)) => self.last_error = Some(format!("{error:#}")),
+            Err(_) => {
+                self.last_error = Some("The campaign operation stopped unexpectedly.".to_owned())
+            }
+        }
     }
 }
 
@@ -309,7 +292,6 @@ pub fn run(manager: Manager) -> Result<()> {
     let height = rows.saturating_sub(2).clamp(1, 11);
     enable_raw_mode()?;
     let _mode = TerminalMode;
-    execute!(io::stdout(), EnableBracketedPaste)?;
     let mut terminal = Terminal::with_options(
         CrosstermBackend::new(io::stdout()),
         TerminalOptions {
@@ -329,28 +311,39 @@ struct TerminalMode;
 impl Drop for TerminalMode {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), DisableBracketedPaste, Show);
+        let _ = execute!(io::stdout(), Show);
     }
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     loop {
         app.complete_job();
+        if app
+            .refresh_flash_until
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            app.refresh_flash_until = None;
+        }
         terminal.draw(|frame| view::draw(frame, app))?;
-        if app.job.is_some() && !event::poll(Duration::from_millis(100))? {
+        let mut timeout = app
+            .refresh_flash_until
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if app.job.is_some() {
+            let job_poll = Duration::from_millis(100);
+            timeout = Some(timeout.map_or(job_poll, |duration| duration.min(job_poll)));
+        }
+        if let Some(duration) = timeout
+            && !event::poll(duration)?
+        {
             continue;
         }
         match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle(key) {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle(key, terminal)
+            {
                 Ok(true) => return Ok(()),
                 Ok(false) => (),
-                Err(error) => app.notice = format!("{error:#}"),
+                Err(error) => app.last_error = Some(format!("{error:#}")),
             },
-            Event::Paste(paste) => {
-                if let Some(input) = &mut app.path_input {
-                    input.extend(paste.chars().filter(|ch| !ch.is_control()));
-                }
-            }
             _ => (),
         }
     }

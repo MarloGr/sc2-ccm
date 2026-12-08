@@ -7,22 +7,25 @@ Rust. It works with StarCraft II installations under Wine and Proton.
 
 Run `sc2ccm` to open the manager below the command in your terminal. The
 **Campaigns** list shows the active mod's title and version next to each
-Blizzard campaign. The details below show the selected campaign's author and
-how many mods it has in the library.
+Blizzard campaign. The details below show the selected campaign's author,
+version, and library mod count. The **Mods** list shows the highlighted mod's
+author and version above its description.
 
-- Use the up and down arrows or `k` and `j` to move.
+- Use the up and down arrows or `k` and `j` to move. Both lists wrap at the ends.
 - Press Right, `l`, Enter, or Space to open the campaign's **Mods** list.
 - Press Enter or Space to activate the selected mod. Select **Default** to
-  restore the Blizzard campaign. An asterisk marks the active entry. Close
+  restore the Blizzard campaign. `[*]` marks the active entry. Close
   StarCraft II before switching campaigns.
 - Press `D` or Delete to stage removal of the selected mod. The row shifts
   right and turns red, and its description reads **Confirm deletion?**. Press
   `D`, Delete, Enter, or Space to remove its library files. Moving to another
   row cancels the staged deletion.
-- Press Left or Esc to return from **Mods** to **Campaigns**. Press Esc from
-  **Campaigns**, or `q` or `Q` from either list, to quit.
-- Press `r` to reload after an external change or `s` to enter the path of the
-  folder containing `StarCraft II.exe`.
+- Press Left, `h`, or Esc to return from **Mods** to **Campaigns**. Press `q` or
+  `Q` from either list to quit.
+- Press `r` to refresh the library, `s` to find the game executable, or `i` to
+  import a ZIP. The two pickers use `fzf` to search your
+  home, current and game directories, and common mount locations. A failed
+  selection shows the error and keeps the search open.
 - Press `?` to show the controls.
 
 Import ZIPs from the terminal with `sc2ccm -i '/path/to/mod.zip'`.
@@ -33,9 +36,10 @@ Imported mods appear in the library and can be activated separately.
 The library lives in `Maps/CustomCampaigns` in the selected installation. The
 manager reads existing CCM package folders and ZIPs from this directory. Importing
 a ZIP extracts a reusable copy into the library. Importing a directory copies it.
-Importing again with the same filename creates a separate numbered entry. Shared
-dependencies already moved by the original CCM remain available in the game's
-`Mods/` directory.
+Imports with identical metadata are rejected, even if the package names or the
+order of metadata fields differ. Different mods with the same filename receive
+numbered library entries. Shared dependencies moved by the original CCM remain
+available in the game's `Mods/` directory.
 
 Packages require a CCM `metadata.txt` with a title and supported campaign.
 Wrapper folders and packed or unpacked SC2 assets are supported. Applying a package
@@ -79,10 +83,10 @@ operation to list the resulting state. Loose overrides without metadata are
 listed as **Unknown loose overrides**.
 
 `-s` or `--source` shows the saved or automatically detected installation.
-With a path, it checks that path first and then searches up to two directory
-levels above and below it. It saves the nearest match, or asks for a more
-specific path if installations are equally close. Use `-d` or `--delete` with
-a library name to delete a mod.
+To set it, provide `StarCraft II.exe` or its installation folder. The source
+picker also recognizes game binaries in `Versions` and switchers in
+`Support` or `Support64`. Use `-d` or `--delete` with a library name to delete
+a mod.
 
 The manager reads `$XDG_CONFIG_HOME/sc2ccm/dir` or `~/.config/sc2ccm/dir` and
 continues discovery if the saved installation has moved. Discovery checks the

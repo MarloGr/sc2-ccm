@@ -23,7 +23,7 @@ Run without options to open the interactive manager
 
 Installation:
   -s, --source [PATH]       Show or set the StarCraft II installation folder
-                            With PATH, search up to two levels above and below it
+                            Use a StarCraft II executable or its installation folder
 
 Library and campaigns:
   -i, --import <PATH>...    Add ZIP archives or unpacked mods to the library
@@ -44,8 +44,8 @@ General:
       --version             Show the version
 
 Examples:
-  Save a StarCraft II installation using its parent folder
-    sc2ccm --source \"$HOME/Games/battlenet/drive_c/Program Files (x86)\"
+  Save an installation by selecting its launcher
+    sc2ccm --source \"$HOME/Games/StarCraft II/StarCraft II.exe\"
 
   Import an archive and an unpacked mod, then list the library
     sc2ccm --import ./TerranRemix.zip './Protoss Remix' --library
@@ -106,18 +106,7 @@ impl Cli {
             && operations == 1
             && let [path] = self.args.as_slice()
         {
-            let path = Path::new(path);
-            match locations::find_near(path) {
-                Ok(root) => root,
-                Err(error) if error.is::<locations::Unavailable>() => {
-                    locations::resolve()?;
-                    bail!(
-                        "No StarCraft II installation within two directory levels of {}",
-                        path.display()
-                    );
-                }
-                Err(error) => return Err(error),
-            }
+            locations::validate(Path::new(path))?
         } else if let Some(path) = self.game_dir {
             locations::validate(&path).map_err(|_| locations::Unavailable)?
         } else {
