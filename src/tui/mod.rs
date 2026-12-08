@@ -20,18 +20,12 @@ use crossterm::{
 use ratatui::DefaultTerminal;
 
 use crate::{
-    campaign::{Campaign, Metadata, Package},
+    campaign::{Campaign, Package},
     locations,
-    manager::Manager,
+    manager::{Active, Manager},
 };
 
 use browser::{Browser, Purpose};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Campaigns,
-    Packages,
-}
 
 enum Overlay {
     Help,
@@ -61,14 +55,12 @@ struct Outcome {
 
 struct App {
     install: Option<PathBuf>,
-    active: [Option<Result<Metadata>>; 4],
+    active: [Option<Active>; 4],
     packages: Vec<Package>,
     issues: Vec<String>,
     campaign: usize,
-    focus: Focus,
     selection: usize,
     filter: String,
-    preview_scroll: u16,
     browser: Option<Browser>,
     import_start: PathBuf,
     overlay: Option<Overlay>,
@@ -86,10 +78,8 @@ impl App {
             packages: Vec::new(),
             issues: Vec::new(),
             campaign: 0,
-            focus: Focus::Campaigns,
             selection: 0,
             filter: String::new(),
-            preview_scroll: 0,
             browser: None,
             import_start: if downloads.is_dir() { downloads } else { home },
             overlay: None,
@@ -120,18 +110,10 @@ impl App {
         Campaign::ALL[self.campaign]
     }
 
-    fn active_title(&self, index: usize) -> &str {
-        match &self.active[index] {
-            Some(Ok(info)) => info.title(),
-            Some(Err(_)) => "Unavailable",
-            None => "",
-        }
-    }
-
-    fn filtered(&self) -> impl Iterator<Item = &Package> {
+    fn packages_for(&self, campaign: Campaign) -> impl Iterator<Item = &Package> {
         let filter = self.filter.to_lowercase();
         self.packages.iter().filter(move |package| {
-            package.campaign == self.campaign()
+            package.campaign == campaign
                 && (filter.is_empty()
                     || package.metadata.title().to_lowercase().contains(&filter)
                     || package
@@ -147,7 +129,7 @@ impl App {
     fn selected(&self) -> Option<&Package> {
         self.selection
             .checked_sub(1)
-            .and_then(|index| self.filtered().nth(index))
+            .and_then(|index| self.packages_for(self.campaign()).nth(index))
     }
 
     fn manager(&self) -> Result<Manager> {
@@ -163,10 +145,15 @@ impl App {
         self.issues.clear();
         self.active = std::array::from_fn(|_| None);
         let result = self.manager().and_then(|manager| {
-            self.active = Campaign::ALL.map(|campaign| Some(manager.active(campaign)));
             let (packages, issues) = manager.library()?;
             self.packages = packages;
             self.issues = issues;
+            for (index, campaign) in Campaign::ALL.into_iter().enumerate() {
+                match manager.active_library(campaign, &self.packages) {
+                    Ok(active) => self.active[index] = active,
+                    Err(error) => self.issues.push(format!("{}: {error:#}", campaign.name())),
+                }
+            }
             Ok(())
         });
         if let Err(error) = result {
@@ -174,7 +161,10 @@ impl App {
             self.issues.push(format!("{error:#}"));
         }
         self.selection = selected
-            .and_then(|path| self.filtered().position(|package| package.path == path))
+            .and_then(|path| {
+                self.packages_for(self.campaign())
+                    .position(|package| package.path == path)
+            })
             .map_or(0, |index| index + 1);
     }
 
@@ -186,7 +176,6 @@ impl App {
         if index != self.campaign {
             self.campaign = index;
             self.selection = 0;
-            self.preview_scroll = 0;
         }
     }
 
@@ -255,7 +244,6 @@ impl App {
                 if key.code == KeyCode::Enter {
                     self.filter = text;
                     self.selection = 0;
-                    self.preview_scroll = 0;
                 } else {
                     edit(&mut text, key);
                     self.overlay = Some(Overlay::Filter(text));
@@ -282,18 +270,18 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') => self.move_selection(isize::MIN),
             KeyCode::Char('G') => self.move_selection(isize::MAX),
-            KeyCode::PageDown => self.preview_scroll = self.preview_scroll.saturating_add(8),
-            KeyCode::PageUp => self.preview_scroll = self.preview_scroll.saturating_sub(8),
-            KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::Campaigns,
-            KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Packages,
+            KeyCode::PageDown => self.move_selection(10),
+            KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::Char('h') | KeyCode::Left => self.move_campaign(-1),
+            KeyCode::Char('l') | KeyCode::Right => self.move_campaign(1),
             KeyCode::Tab => {
-                self.focus = if self.focus == Focus::Campaigns {
-                    Focus::Packages
-                } else {
-                    Focus::Campaigns
-                }
+                let next = (self.campaign + 1) % Campaign::ALL.len();
+                self.move_campaign(next as isize - self.campaign as isize);
             }
-            KeyCode::Enter if self.focus == Focus::Campaigns => self.focus = Focus::Packages,
+            KeyCode::BackTab => {
+                let previous = (self.campaign + Campaign::ALL.len() - 1) % Campaign::ALL.len();
+                self.move_campaign(previous as isize - self.campaign as isize);
+            }
             KeyCode::Enter => {
                 self.overlay = Some(match self.selected() {
                     Some(package) => Overlay::Confirm(
@@ -321,15 +309,13 @@ impl App {
                 self.status = "Library refreshed.".to_owned();
             }
             KeyCode::Char('/') => {
-                self.focus = Focus::Packages;
                 self.overlay = Some(Overlay::Filter(self.filter.clone()));
             }
             KeyCode::Esc => {
                 self.filter.clear();
                 self.selection = 0;
-                self.preview_scroll = 0;
             }
-            KeyCode::Char('d') if self.focus == Focus::Packages => {
+            KeyCode::Char('d') => {
                 if let Some(package) = self.selected() {
                     self.overlay = Some(Overlay::Confirm(
                         format!(
@@ -339,23 +325,6 @@ impl App {
                         Action::Remove(package.path.file_name().unwrap().to_owned()),
                     ));
                 }
-            }
-            KeyCode::Char('p') => {
-                let info = match self.selected() {
-                    Some(package) => &package.metadata,
-                    None => self.active[self.campaign]
-                        .as_ref()
-                        .context("Select a StarCraft II installation with s.")?
-                        .as_ref()
-                        .map_err(|error| anyhow::anyhow!("{error:#}"))?,
-                };
-                let text = info
-                    .fields()
-                    .iter()
-                    .map(|(key, value)| format!("{key}  {value}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.overlay = Some(Overlay::message(text));
             }
             KeyCode::Char('!') if !self.issues.is_empty() => {
                 self.overlay = Some(Overlay::message(self.issues.join("\n\n")))
@@ -367,15 +336,10 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        if self.focus == Focus::Campaigns {
-            self.move_campaign(delta);
-        } else {
-            self.selection = self
-                .selection
-                .saturating_add_signed(delta)
-                .min(self.filtered().count());
-            self.preview_scroll = 0;
-        }
+        self.selection = self
+            .selection
+            .saturating_add_signed(delta)
+            .min(self.packages_for(self.campaign()).count());
     }
 
     fn handle_browser(&mut self, key: KeyCode) -> Result<()> {
@@ -519,11 +483,10 @@ impl App {
                     );
                     self.filter.clear();
                     let selection = self
-                        .filtered()
+                        .packages_for(campaign)
                         .position(|package| package.path == path)
                         .map_or(0, |index| index + 1);
                     self.selection = selection;
-                    self.focus = Focus::Packages;
                 }
             }
             Ok(Err(error)) => {

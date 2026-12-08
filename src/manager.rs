@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fs::{self, File},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -18,6 +19,11 @@ use crate::{
     locations,
     package::{inspect, payload, read_metadata, read_zip, validate_payload},
 };
+
+pub enum Active {
+    Default,
+    Package(PathBuf),
+}
 
 pub struct Manager {
     pub root: PathBuf,
@@ -80,6 +86,12 @@ impl Manager {
     }
 
     pub fn active(&self, campaign: Campaign) -> Result<Metadata> {
+        Ok(self
+            .active_overrides(campaign)?
+            .unwrap_or_else(|| Metadata::parse("title=Default")))
+    }
+
+    fn active_overrides(&self, campaign: Campaign) -> Result<Option<Metadata>> {
         let mut has_files = false;
         for path in self.owned(campaign)? {
             walk(&path, &mut |_, is_dir| {
@@ -92,14 +104,42 @@ impl Manager {
             let info = read_metadata(File::open(&metadata)?)
                 .with_context(|| format!("Reading {}", metadata.display()))?;
             if !info.fields().is_empty() {
-                return Ok(info);
+                return Ok(Some(info));
             }
         }
-        Ok(Metadata::parse(if has_files {
-            "title=Unknown loose overrides"
+        Ok(has_files.then(|| Metadata::parse("title=Unknown loose overrides")))
+    }
+
+    fn active_record(&self, campaign: Campaign) -> PathBuf {
+        self.state.join(format!("active-{campaign}"))
+    }
+
+    pub fn active_library(
+        &self,
+        campaign: Campaign,
+        packages: &[Package],
+    ) -> Result<Option<Active>> {
+        let Some(active) = self.active_overrides(campaign)? else {
+            return Ok(Some(Active::Default));
+        };
+        let mut matches = packages.iter().filter(|package| {
+            package.campaign == campaign && package.metadata.fields() == active.fields()
+        });
+        let record = self.active_record(campaign);
+        let package = if let Some(info) = stat(&record)? {
+            ensure!(
+                info.is_file() && info.len() <= 255,
+                "Invalid active package record: {}",
+                record.display()
+            );
+            let name = fs::read(&record)?;
+            matches.find(|package| package.path.file_name() == Some(OsStr::from_bytes(&name)))
         } else {
-            "title=Default"
-        }))
+            // Older installations only recorded the active metadata.
+            let first = matches.next();
+            first.filter(|_| matches.next().is_none())
+        };
+        Ok(package.map(|package| Active::Package(package.path.clone())))
     }
 
     fn library_path(&self) -> Result<PathBuf> {
@@ -216,7 +256,7 @@ impl Manager {
     pub fn activate(&self, name: &OsStr, campaign: Option<Campaign>) -> Result<Metadata> {
         let (_lock, manager) = self.locked()?;
         let path = manager.package_path(name)?;
-        manager.apply_locked(&path, campaign)
+        manager.apply_locked(&path, campaign, path.file_name())
     }
 
     fn package_path(&self, name: &OsStr) -> Result<PathBuf> {
@@ -252,20 +292,26 @@ impl Manager {
     pub fn reset(&self, campaign: Campaign) -> Result<()> {
         let (_lock, manager) = self.locked()?;
         let stage = manager.stage()?;
-        let replacements = manager
+        let mut replacements: Vec<_> = manager
             .owned(campaign)?
             .into_iter()
             .map(|path| (path, None))
             .collect();
+        replacements.push((manager.active_record(campaign), None));
         replace(stage, replacements, |from, to| fs::rename(from, to))
     }
 
     pub fn apply(&self, source: &Path, campaign: Campaign) -> Result<Metadata> {
         let (_lock, manager) = self.locked()?;
-        manager.apply_locked(&locations::expand(source), Some(campaign))
+        manager.apply_locked(&locations::expand(source), Some(campaign), None)
     }
 
-    fn apply_locked(&self, package: &Path, expected: Option<Campaign>) -> Result<Metadata> {
+    fn apply_locked(
+        &self,
+        package: &Path,
+        expected: Option<Campaign>,
+        library_name: Option<&OsStr>,
+    ) -> Result<Metadata> {
         let stage = self.stage()?;
         let unpacked = stage.path().join("package");
         self.stage_source(package, &unpacked)?;
@@ -313,6 +359,14 @@ impl Manager {
             maps.push((self.target(campaign)?, Some(source)));
         }
         maps.extend(replacements);
+        let record = if let Some(name) = library_name {
+            let path = stage.path().join("active-package");
+            fs::write(&path, name.as_bytes())?;
+            Some(path)
+        } else {
+            None
+        };
+        maps.push((self.active_record(campaign), record));
         replace(stage, maps, |from, to| fs::rename(from, to))?;
         Ok(metadata)
     }
@@ -377,7 +431,59 @@ fn replace(
 mod tests {
     use std::{fs, io};
 
-    use super::replace;
+    use super::{Active, Manager, replace};
+    use crate::campaign::Campaign;
+
+    #[test]
+    fn active_library_tracks_the_exact_package_across_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("StarCraft II.exe"), "").unwrap();
+        let manager = Manager::new(root.path()).unwrap();
+        let first = root.path().join("Maps/CustomCampaigns/First");
+        let second = first.with_file_name("Second");
+        for path in [&first, &second] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(
+                path.join("metadata.txt"),
+                "title=Shared title\ncampaign=wol\n",
+            )
+            .unwrap();
+        }
+        let (packages, _) = manager.library().unwrap();
+        let campaign = Campaign::Wol;
+
+        manager.apply(&first, campaign).unwrap();
+        assert!(
+            manager
+                .active_library(campaign, &packages)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            manager.active_library(campaign, &packages[..1]).unwrap(),
+            Some(Active::Package(_))
+        ));
+
+        manager.activate("Second".as_ref(), None).unwrap();
+        let manager = Manager::new(root.path()).unwrap();
+        assert!(matches!(
+            manager.active_library(campaign, &packages).unwrap(),
+            Some(Active::Package(path)) if path == second
+        ));
+        manager.remove_package("Second".as_ref()).unwrap();
+        let (packages, _) = manager.library().unwrap();
+        assert!(
+            manager
+                .active_library(campaign, &packages)
+                .unwrap()
+                .is_none()
+        );
+        manager.reset(campaign).unwrap();
+        assert!(matches!(
+            manager.active_library(campaign, &packages).unwrap(),
+            Some(Active::Default)
+        ));
+    }
 
     #[test]
     fn failed_dependency_install_restores_the_old_campaign_and_dependency() {

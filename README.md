@@ -9,10 +9,11 @@ Open `sc2ccm` in a terminal. If the installation picker opens, navigate to the
 folder containing `StarCraft II.exe` and press `i` to use it. Press `Tab` to cycle
 through detected installations, or `:` to enter a path.
 
-The three panes show the Blizzard campaigns, the selected campaign's library,
-and a preview with active and selected package metadata. Use `j`/`k` or the
-arrow keys to move, and `h`/`l` or `Tab` to switch between campaigns and packages.
-Narrow terminals show fewer panes. Press `p` to open the metadata preview.
+Each Blizzard campaign has its own column and mod list. Use `h`/`l`, the left
+and right arrows, or `Tab` to switch campaigns. Use `j`/`k` or the up and down
+arrows to move within the selected campaign's list. Titles wrap across lines, and
+the applied entry appears in green with a trailing `*`. As the terminal narrows,
+other columns collapse to their campaign names first.
 
 1. Press `i` to open the import browser. Highlight a ZIP or unpacked campaign folder
    and press `i` to import it. Press `Space` to mark multiple items, or `I` to
