@@ -43,8 +43,6 @@ impl Mode {
                 r#""$SC2CCM_EXE" --game-dir "$SC2CCM_INSTALL" --import -- {}"#,
             ),
         };
-        // fzf shell-quotes the selected path. Keep command arguments separate and return
-        // a fixed fzf action so that error text is never interpreted as an action.
         let select = format!(
             r#"transform[if {operation} >"$SC2CCM_STATE/output" 2>"$SC2CCM_STATE/attempt"; then
                 printf accept
@@ -163,4 +161,54 @@ fn footer(error: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink};
+
+    use super::{Mode, footer};
+
+    #[test]
+    fn each_picker_streams_only_its_file_type_from_nested_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let folder = root.join("folder.exe");
+        fs::create_dir(&folder).unwrap();
+        let exe = folder.join("StarCraft II.EXE");
+        let archive = folder.join("Campaign.ZIP");
+        fs::write(&exe, "").unwrap();
+        fs::write(&archive, "").unwrap();
+        fs::write(folder.join("Readme.txt"), "").unwrap();
+        let alias = root.join("Launcher.exe");
+        symlink(&exe, &alias).unwrap();
+        symlink(&archive, root.join("Alias.zip")).unwrap();
+        symlink(root, folder.join("cycle")).unwrap();
+
+        for (mode, expected) in [
+            (Mode::Source, vec![exe, alias]),
+            (Mode::Import, vec![archive]),
+        ] {
+            let mut candidates = Vec::new();
+            mode.write_matches(vec![root.to_path_buf()], &mut candidates);
+            assert_eq!(candidates.last(), Some(&0));
+            let mut paths: Vec<_> = String::from_utf8(candidates)
+                .unwrap()
+                .split_terminator('\0')
+                .map(std::path::PathBuf::from)
+                .collect();
+            paths.sort();
+            let mut expected = expected;
+            expected.sort();
+            assert_eq!(paths, expected);
+        }
+    }
+
+    #[test]
+    fn picker_footer_keeps_only_three_lines_and_strips_control_characters() {
+        assert_eq!(
+            footer("bad\x1b[31m\nsecond\r\nthird\nfourth"),
+            "bad[31m\nsecond\nthird"
+        );
+    }
 }

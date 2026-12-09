@@ -1,15 +1,16 @@
 pkgbase = sc2ccm
-	pkgdesc = Terminal manager for StarCraft II custom campaigns
-	pkgver = 1.0.0
+	pkgdesc = Unofficial Linux implementation of the SC2 Custom Campaign Manager
+	pkgver = 1.0.1
 	pkgrel = 3
+	url = https://github.com/MarloGr/sc2-ccm
 	arch = x86_64
 	arch = aarch64
 	license = MIT
 	makedepends = cargo
 	depends = glibc
 	depends = gcc-libs
-	depends = fzf
-	source = sc2ccm-1.0.0.tar.gz
-	sha256sums = 2162f549a7c8a4cea96b487e0c8faf973a74799d9bb24bd53d7c27cab40807aa
+	depends = fzf>=0.63.0
+	source = https://github.com/MarloGr/sc2-ccm/releases/download/v1.0.1/sc2ccm-1.0.1.tar.gz
+	sha256sums = 3fb3f9454dc3f3d452cda3ed40fb4ab2d9171fd680bfc63731859df3d7c61a59
 
 pkgname = sc2ccm

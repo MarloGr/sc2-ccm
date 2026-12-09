@@ -26,7 +26,6 @@ pub fn entries(path: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn folded(name: &OsStr) -> Vec<u8> {
-    // Preserve non-UTF-8 Linux names and still compare their ASCII extensions.
     match name.to_str() {
         Some(name) => name.to_lowercase().into_bytes(),
         None => name.as_encoded_bytes().to_ascii_lowercase(),
@@ -103,7 +102,6 @@ pub fn copy_tree(source: &Path, dest: &Path) -> Result<()> {
         if is_dir {
             fs::create_dir(&target)?;
         } else {
-            // Borrow the root name directly for a packed asset.
             let target = if path == source { dest } else { &target };
             fs::copy(path, target).with_context(|| format!("Copying {}", path.display()))?;
         }

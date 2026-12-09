@@ -101,7 +101,6 @@ impl Cli {
         .filter(|flag| *flag)
         .count();
 
-        // An explicit valid path can configure a fresh installation.
         let root = if self.source
             && operations == 1
             && let [path] = self.args.as_slice()

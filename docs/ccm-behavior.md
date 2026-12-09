@@ -19,7 +19,7 @@ include the LotV prologue logic found in `Form1.cs`.
   `Mods/` directory by basename. File-to-folder transitions replace the old object.
 - `wolSetButton_Click`, `hotsSetButton_Click`, `lotvSetButton_Click`, and
   `ncoSetButton_Click` clear overrides and copy the selected payload to the campaign
-  locations documented in the README. LotV additionally copies a `voidprologue`
+  locations below. LotV additionally copies a `voidprologue`
   subtree into the sibling `Maps/Campaign/voidprologue` location.
 - `setInfoBoxes` reads metadata from the active map locations. The original reports
   a default when metadata is absent, even if unmanaged overrides remain.
@@ -27,6 +27,13 @@ include the LotV prologue logic found in `Form1.cs`.
   the other campaign directories; HotS restore explicitly clears `evolution`;
   LotV restore clears both `void` and the sibling `voidprologue`. Shared dependencies
   remain in `Mods`. Blizzard's bundled campaign maps are not rewritten.
+
+| Campaign | Map overrides inside SC2 |
+| --- | --- |
+| `wol` | `Maps/Campaign/`, excluding the other campaign folders |
+| `hots` | `Maps/Campaign/swarm/`, including `evolution/` |
+| `lotv` | `Maps/Campaign/void/` and `Maps/Campaign/voidprologue/` |
+| `nco` | `Maps/Campaign/nova/` |
 
 The Rust implementation uses the same library directory and recognizes both
 extracted CCM folders and ZIPs placed in it. It imports ZIPs and folders,

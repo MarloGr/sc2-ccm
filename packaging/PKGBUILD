@@ -1,33 +1,29 @@
-# Local source package. Run ../scripts/prepare-package to regenerate the archive.
-# For AUR publication, use the project's release URL and published archive.
 pkgname=sc2ccm
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=3
-pkgdesc='Terminal manager for StarCraft II custom campaigns'
+pkgdesc='Unofficial Linux implementation of the SC2 Custom Campaign Manager'
 arch=('x86_64' 'aarch64')
-url=''
+url='https://github.com/MarloGr/sc2-ccm'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'fzf')
+depends=('glibc' 'gcc-libs' 'fzf>=0.63.0')
 makedepends=('cargo')
-source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('2162f549a7c8a4cea96b487e0c8faf973a74799d9bb24bd53d7c27cab40807aa')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('3fb3f9454dc3f3d452cda3ed40fb4ab2d9171fd680bfc63731859df3d7c61a59')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
-  # The release archive has fixed timestamps. Refresh Cargo's source mtimes
-  # when makepkg reuses an extracted source tree from an earlier local build.
   find src tests -type f -name '*.rs' -exec touch -- {} +
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
 }
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"
-  cargo build --release --locked --offline
+  cargo build --release --frozen --target-dir target
 }
 
 check() {
   cd "$srcdir/$pkgname-$pkgver"
-  cargo test --release --locked --offline
+  cargo test --release --frozen --target-dir target
 }
 
 package() {

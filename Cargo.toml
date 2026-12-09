@@ -3,8 +3,13 @@ name = "sc2ccm"
 version = "1.0.1"
 edition = "2024"
 rust-version = "1.88"
-description = "Native Linux manager for StarCraft II custom campaigns"
+description = "Unofficial Linux implementation of the SC2 Custom Campaign Manager"
 license = "MIT"
+repository = "https://github.com/MarloGr/sc2-ccm"
+readme = "README.md"
+keywords = ["starcraft", "campaign", "mods", "tui"]
+categories = ["command-line-utilities"]
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/docs/ccm-behavior.md", "/README.md", "/LICENSE", "/LICENSE.upstream"]
 
 [dependencies]
 anyhow = "1"

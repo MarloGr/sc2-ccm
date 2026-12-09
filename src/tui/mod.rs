@@ -234,7 +234,6 @@ impl App {
 
     fn run_mod_action(&mut self, delete: bool) -> Result<()> {
         let campaign = self.campaign().to_string();
-        // The CLI operation can finish its transaction after the TUI exits.
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("--game-dir")
@@ -299,7 +298,6 @@ pub fn run(manager: Manager) -> Result<()> {
         },
     )?;
     let result = event_loop(&mut terminal, &mut app);
-    // Erase the prompt's own cells and return the cursor to the line below the command.
     let cleared = terminal.draw(|frame| frame.set_cursor_position(frame.area().as_position()));
     result?;
     cleared?;
@@ -346,5 +344,168 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             },
             _ => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        style::{Color, Modifier},
+    };
+    use tempfile::TempDir;
+
+    use super::{App, Screen, view};
+    use crate::{campaign::Campaign, manager::Manager};
+
+    fn game() -> TempDir {
+        let game = tempfile::tempdir().unwrap();
+        fs::write(game.path().join("StarCraft II.exe"), "").unwrap();
+        let package = game.path().join("Maps/CustomCampaigns/Fixture");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("metadata.txt"),
+            "title=Fixture\ncampaign=wol\nauthor=Test Author\nversion=2.3.4\ndesc=Test description\n",
+        )
+        .unwrap();
+        game
+    }
+
+    fn render(app: &App) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(72, 11)).unwrap();
+        terminal.draw(|frame| view::draw(frame, app)).unwrap();
+        terminal
+    }
+
+    fn lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn help_shows_the_requested_controls_and_styles() {
+        let game = game();
+        let mut app = App::new(game.path().to_path_buf());
+        app.show_help = true;
+        let terminal = render(&app);
+        assert_eq!(
+            &lines(&terminal)[..8],
+            [
+                "navigation: ← ↓ ↑ → (h,j,k,l)",
+                "quit: q",
+                "delete: d",
+                "refresh: r",
+                "import zip: i",
+                "set SC2 exe path: s",
+                "",
+                "press any key to return.",
+            ]
+        );
+        let buffer = terminal.backend().buffer();
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(12, 0)].fg, Color::Indexed(3));
+    }
+
+    #[test]
+    fn both_lists_wrap_and_moving_cancels_staged_deletion() {
+        let game = game();
+        let mut app = App::new(game.path().to_path_buf());
+
+        app.move_by(-1);
+        assert_eq!(app.campaign(), Campaign::Nco);
+        app.move_by(1);
+        assert_eq!(app.campaign(), Campaign::Wol);
+
+        app.open_mods();
+        app.move_by(-1);
+        assert_eq!(app.selected_mod().unwrap().metadata.title(), "Fixture");
+        app.delete_staged = true;
+        app.move_by(1);
+        assert_eq!(app.selection, 0);
+        assert!(!app.delete_staged);
+
+        app.screen = Screen::Campaigns;
+        app.move_by(1);
+        app.open_mods();
+        app.move_by(-1);
+        assert_eq!(app.selection, 0);
+    }
+
+    #[test]
+    fn campaign_and_mod_render_metadata_and_hide_unknown_version() {
+        let game = game();
+        Manager::new(game.path())
+            .unwrap()
+            .activate(Path::new("Fixture").as_os_str(), Some(Campaign::Wol))
+            .unwrap();
+        let mut app = App::new(game.path().to_path_buf());
+
+        let terminal = render(&app);
+        let campaign_lines = lines(&terminal);
+        assert_eq!(campaign_lines[1], "> [WoL ] Fixture 2.3.4");
+        assert_eq!(
+            &campaign_lines[6..9],
+            ["Author Test Author", "Version 2.3.4", "1 Mods"]
+        );
+        let buffer = terminal.backend().buffer();
+        assert!(buffer[(0, 7)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(8, 7)].fg, Color::Indexed(7));
+
+        app.open_mods();
+        let defaults = lines(&render(&app));
+        assert!(
+            defaults
+                .iter()
+                .any(|line| line == "Author Blizzard Entertainment")
+        );
+        assert!(!defaults.iter().any(|line| line.starts_with("Version")));
+
+        app.move_by(1);
+        let mods = lines(&render(&app));
+        assert_eq!(
+            &mods[2..7],
+            [
+                "> [*] Fixture",
+                "",
+                "Author Test Author",
+                "Version 2.3.4",
+                "Test description"
+            ]
+        );
+    }
+
+    #[test]
+    fn staged_deletion_and_latest_error_render_in_red() {
+        let game = game();
+        let mut app = App::new(game.path().to_path_buf());
+        app.open_mods();
+        app.move_by(1);
+        app.delete_staged = true;
+        app.last_error = Some("A recoverable error".to_owned());
+
+        let terminal = render(&app);
+        let rendered = lines(&terminal);
+        assert_eq!(rendered[2], "  > [ ] Fixture");
+        assert_eq!(rendered[6], "Confirm deletion?");
+        assert_eq!(rendered[10], "A recoverable error");
+        for (x, y) in [(2, 2), (8, 2), (0, 6), (0, 10)] {
+            assert_eq!(terminal.backend().buffer()[(x, y)].fg, Color::Indexed(1));
+        }
+
+        app.refresh();
+        assert!(app.last_error.is_none());
+        assert!(!app.delete_staged);
+        assert_eq!(app.selected_mod().unwrap().metadata.title(), "Fixture");
     }
 }

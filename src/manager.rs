@@ -147,7 +147,6 @@ impl Manager {
             matches()
                 .find(|package| package.path.file_name() == name)
                 .or_else(|| {
-                    // The Windows manager can replace the installed maps without updating this record.
                     packages
                         .iter()
                         .any(|package| package.path.file_name() == name)
@@ -155,7 +154,6 @@ impl Manager {
                         .flatten()
                 })
         } else {
-            // Older installations only recorded the active metadata.
             unique_match()
         };
         Ok(Active::Custom {
@@ -225,8 +223,6 @@ impl Manager {
             .tempdir_in(&self.state)?)
     }
 
-    // Resolve game folders after taking the lock to honor names created
-    // by another process between construction and this operation.
     fn locked(&self) -> Result<(std::os::fd::OwnedFd, Self)> {
         let lock = self.lock()?;
         Ok((lock, Self::new(&self.root)?))

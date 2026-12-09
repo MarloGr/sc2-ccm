@@ -11,7 +11,6 @@ use ratatui::{
 use super::{App, Installed, Screen};
 use crate::campaign::{Campaign, Metadata};
 
-// gitin uses the normal ANSI palette, leaving brackets and faint labels at the default foreground.
 const ACCENT: Style = Style::new().fg(Color::Indexed(6));
 const TEXT: Style = Style::new().fg(Color::Indexed(7));
 const MUTED: Style = Style::new().add_modifier(Modifier::DIM);
@@ -52,7 +51,6 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
         Screen::Campaigns => campaigns(&mut lines, app, area),
         Screen::Mods => mods(&mut lines, app, area),
     }
-    // List rows stay on one line like gitin. Descriptions can wrap.
     let list_len = lines
         .iter()
         .position(|line| line.spans.is_empty())
@@ -76,15 +74,12 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
 
 fn draw_help(frame: &mut Frame, area: Rect) {
     let mut lines: Vec<_> = [
-        ("back", "← (h), Esc"),
-        ("change game folder", "s"),
-        ("delete mod", "d, Del"),
-        ("import mod", "i"),
-        ("navigation", "↓ ↑ (j, k)"),
-        ("open campaign", "→ (l)"),
-        ("quit", "q, Q"),
-        ("refresh library", "r"),
-        ("select", "Enter, Space"),
+        ("navigation", "← ↓ ↑ → (h,j,k,l)"),
+        ("quit", "q"),
+        ("delete", "d"),
+        ("refresh", "r"),
+        ("import zip", "i"),
+        ("set SC2 exe path", "s"),
     ]
     .into_iter()
     .map(|(action, keys)| {

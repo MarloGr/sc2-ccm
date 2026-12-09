@@ -28,6 +28,7 @@ impl TestGame {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sc2ccm"));
         command
+            .current_dir(self.temp.path())
             .env("HOME", self.temp.path())
             .env("XDG_CONFIG_HOME", self.temp.path().join("config"))
             .env_remove("WINEPREFIX")
@@ -554,4 +555,32 @@ fn source_resolves_the_game_root_from_recognized_executables() {
         "Select a StarCraft II game executable",
     );
     assert_eq!(game.ok(&["-s"]).trim(), game.root.to_str().unwrap());
+}
+
+#[test]
+fn restore_all_preserves_other_overrides_when_one_campaign_has_an_unsafe_path() {
+    let game = TestGame::new();
+    for campaign in ["wol", "hots"] {
+        let archive = game.zip(&format!("{campaign}.zip"), campaign, &[]);
+        game.apply(&archive);
+    }
+
+    let external = game.temp.path().join("external");
+    fs::create_dir(&external).unwrap();
+    fs::write(external.join("untouched.SC2Map"), "external").unwrap();
+    symlink(&external, game.at("Maps/Campaign/nova")).unwrap();
+
+    game.fails(&["--restore"], "link or special file");
+    for path in [
+        "Maps/Campaign/mission.SC2Map",
+        "Maps/Campaign/swarm/mission.SC2Map",
+    ] {
+        assert_eq!(fs::read_to_string(game.at(path)).unwrap(), "mission");
+    }
+    assert!(game.at(".sc2ccm/active-wol").is_file());
+    assert!(game.at(".sc2ccm/active-hots").is_file());
+    assert_eq!(
+        fs::read_to_string(external.join("untouched.SC2Map")).unwrap(),
+        "external"
+    );
 }

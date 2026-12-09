@@ -210,8 +210,6 @@ pub fn read_zip(path: &Path, dest: Option<&Path>) -> Result<Vec<(PathBuf, Metada
 
 fn verify_zip_directory(mut reader: File, mut offset: u64, count: usize) -> Result<()> {
     ensure!(count <= MAX_ENTRIES, "ZIP exceeds {MAX_ENTRIES} entries.");
-    // ZipArchive collapses entries with identical names. Count the physical
-    // directory records before relying on its name index.
     for _ in 0..count {
         reader.seek(SeekFrom::Start(offset))?;
         let mut header = [0; 46];
