@@ -1,14 +1,14 @@
 pkgbase = sc2ccm
 	pkgdesc = Unofficial Linux implementation of the SC2 Custom Campaign Manager
 	pkgver = 1.0.1
-	pkgrel = 3
+	pkgrel = 4
 	url = https://github.com/MarloGr/sc2-ccm
 	arch = x86_64
 	arch = aarch64
 	license = MIT
 	makedepends = cargo
 	depends = glibc
-	depends = gcc-libs
+	depends = libgcc
 	depends = fzf>=0.63.0
 	source = https://github.com/MarloGr/sc2-ccm/releases/download/v1.0.1/sc2ccm-1.0.1.tar.gz
 	sha256sums = 397ce5292319db2e6c27ea4d78d52b883427d482cf03dfe6d3d171a7c770b382
