@@ -5,14 +5,9 @@ Campaign Manager](https://github.com/7thAce/SC2CCM) by 7thAce and GiantGrantGame
 
 ## Install
 
-Install from the AUR, Cargo or build from source.
+Install with Cargo or build from source.
 Requires `fzf` 0.63.0 or later in `PATH`.
 
-**AUR**
-
-```
-yay -S sc2ccm
-```
 **Cargo**
 
 ```
@@ -25,6 +20,14 @@ To build from source, use Rust 1.88 or later.
 
 Run `sc2ccm` to open the mod manager TUI. Press `?` for controls. Run `sc2ccm -h` for help.
 Mods can be downloaded from the official GGGCCM discord server (https://discord.gg/UCDyZyr6gg).
+
+---
+<img width="878" height="470" alt="image" src="https://github.com/user-attachments/assets/00165de4-52d5-48a8-9c1c-357deedfb888" />
+
+---
+<img width="1232" height="530" alt="image" src="https://github.com/user-attachments/assets/67a9b52b-e894-4876-902b-5818082e4268" />
+
+---
 
 ## Compatibility
 
