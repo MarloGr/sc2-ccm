@@ -8,7 +8,7 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'fzf>=0.63.0')
 makedepends=('cargo')
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('3fb3f9454dc3f3d452cda3ed40fb4ab2d9171fd680bfc63731859df3d7c61a59')
+sha256sums=('2cd77cad3febde518559c56269bf40c81524eb773e5392c9b280441efd9336b8')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
@@ -32,5 +32,4 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 LICENSE.upstream "$pkgdir/usr/share/licenses/$pkgname/LICENSE.upstream"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 docs/ccm-behavior.md "$pkgdir/usr/share/doc/$pkgname/ccm-behavior.md"
 }

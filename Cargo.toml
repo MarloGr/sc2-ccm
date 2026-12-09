@@ -9,7 +9,7 @@ repository = "https://github.com/MarloGr/sc2-ccm"
 readme = "README.md"
 keywords = ["starcraft", "campaign", "mods", "tui"]
 categories = ["command-line-utilities"]
-include = ["/src/**/*.rs", "/tests/**/*.rs", "/docs/ccm-behavior.md", "/README.md", "/LICENSE", "/LICENSE.upstream"]
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/LICENSE", "/LICENSE.upstream"]
 
 [dependencies]
 anyhow = "1"

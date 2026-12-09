@@ -11,7 +11,7 @@ Requires `fzf` 0.63.0 or later in `PATH`.
 **AUR**
 
 ```
-yay -S sc2-ccm
+yay -S sc2ccm
 ```
 **Cargo**
 
