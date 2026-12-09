@@ -5,14 +5,9 @@ Campaign Manager](https://github.com/7thAce/SC2CCM) by 7thAce and GiantGrantGame
 
 ## Install
 
-Install from the AUR, Cargo or build from source.
+Install with Cargo or build from source.
 Requires `fzf` 0.63.0 or later in `PATH`.
 
-**AUR**
-
-```
-yay -S sc2ccm
-```
 **Cargo**
 
 ```
