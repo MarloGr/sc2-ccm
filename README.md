@@ -29,6 +29,9 @@ Mods can be downloaded from the official GGGCCM discord server (https://discord.
 
 ---
 
+<img width="558" height="338" alt="image" src="https://github.com/user-attachments/assets/fe2bfec7-c349-44f8-a7b8-bc5576451341" />
+
+
 ## Compatibility
 
 The manager uses the original CCM library directory at `Maps/CustomCampaigns`. A package needs a CCM `metadata.txt` with a title and supported campaign. Imports with identical metadata are rejected. Shared `.SC2Mod` dependencies are installed under `Mods/` and stay there when a campaign is restored.
