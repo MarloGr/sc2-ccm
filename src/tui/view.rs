@@ -151,8 +151,8 @@ fn campaigns<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
 }
 
 fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
-    lines.push(menu_title("Mods", app));
-    let visible = usize::from(area.height.saturating_sub(5)).clamp(1, 5);
+    lines.push(menu_title(app.campaign().name(), app));
+    let visible = usize::from(area.height.saturating_sub(5).clamp(1, app.mod_lines));
     let start = app.selection.saturating_sub(visible - 1);
     let installed = &app.active[app.campaign];
     for (index, package) in std::iter::once(None)
