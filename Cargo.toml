@@ -1,21 +1,33 @@
 [package]
 name = "sc2ccm"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Unofficial Linux implementation of the SC2 Custom Campaign Manager"
 license = "MIT"
 repository = "https://github.com/MarloGr/sc2-ccm"
 readme = "README.md"
 keywords = ["starcraft", "campaign", "mods", "tui"]
 categories = ["command-line-utilities"]
-include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/LICENSE", "/LICENSE.upstream"]
+include = [
+  "/src/**/*.rs",
+  "/tests/**/*.rs",
+  "/README.md",
+  "/LICENSE",
+  "/LICENSE.upstream",
+]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 crossterm = "0.29"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = [
+  "crossterm",
+] }
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
-zip = { version = "8.5", default-features = false, features = ["deflate", "bzip2", "lzma"] }
+zip = { version = "9.9.0", defa2lt-features = false, features = [
+  "deflate",
+  "bzip2",
+  "lzma",
+] }

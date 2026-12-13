@@ -148,7 +148,7 @@ pub fn read_zip(path: &Path, dest: Option<&Path>) -> Result<Vec<(PathBuf, Metada
     let mut candidates = Vec::new();
     for index in 0..archive.len() {
         let mut member = archive.by_index(index)?;
-        let name = member.name().replace('\\', "/");
+        let name = member.name()?.replace('\\', "/");
         let is_dir = name.ends_with('/');
         let parts: Vec<_> = name.strip_suffix('/').unwrap_or(&name).split('/').collect();
         ensure!(

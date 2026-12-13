@@ -286,8 +286,16 @@ impl Manager {
             campaign.is_none_or(|campaign| campaign == package.campaign),
             "The library entry belongs to a different campaign."
         );
+        let (packages, _) = manager.library()?;
+        let active = manager.active_campaign(package.campaign, &packages)?;
         let stage = manager.stage()?;
-        fs::rename(path, stage.path().join("deleted"))?;
+        if matches!(active, Active::Custom { package: Some(active), .. } if active.path == path) {
+            let mut replacements = manager.restore_replacements(&[package.campaign])?;
+            replacements.push((path, None));
+            replace(stage, replacements, |from, to| fs::rename(from, to))?;
+        } else {
+            fs::rename(path, stage.path().join("deleted"))?;
+        }
         Ok(package.metadata)
     }
 
@@ -330,17 +338,17 @@ impl Manager {
     pub fn restore(&self, campaigns: &[Campaign]) -> Result<()> {
         let (_lock, manager) = self.locked()?;
         let stage = manager.stage()?;
+        let replacements = manager.restore_replacements(campaigns)?;
+        replace(stage, replacements, |from, to| fs::rename(from, to))
+    }
+
+    fn restore_replacements(&self, campaigns: &[Campaign]) -> Result<Vec<Replacement>> {
         let mut replacements = Vec::new();
         for &campaign in campaigns {
-            replacements.extend(
-                manager
-                    .owned(campaign)?
-                    .into_iter()
-                    .map(|path| (path, None)),
-            );
-            replacements.push((manager.active_record(campaign), None));
+            replacements.extend(self.owned(campaign)?.into_iter().map(|path| (path, None)));
+            replacements.push((self.active_record(campaign), None));
         }
-        replace(stage, replacements, |from, to| fs::rename(from, to))
+        Ok(replacements)
     }
 
     fn apply_locked(&self, package: &Path, expected: Option<Campaign>) -> Result<Metadata> {
@@ -500,13 +508,15 @@ mod tests {
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Custom { package: Some(package), .. } if package.path == second
         ));
-        manager.remove_package("Second".as_ref(), None).unwrap();
+        manager.remove_package("First".as_ref(), None).unwrap();
         let (packages, _) = manager.library().unwrap();
         assert!(matches!(
             manager.active_campaign(campaign, &packages).unwrap(),
-            Active::Custom { package: None, .. }
+            Active::Custom { package: Some(package), .. } if package.path == second
         ));
-        manager.restore(&[campaign]).unwrap();
+        manager.remove_package("Second".as_ref(), None).unwrap();
+        let (packages, _) = manager.library().unwrap();
+        assert!(packages.is_empty());
         assert!(matches!(
             manager.active_campaign(campaign, &packages).unwrap(),
             Active::Default

@@ -24,6 +24,8 @@ use crate::{
     manager::{Active, Manager},
 };
 
+pub const DEFAULT_MOD_LINES: u16 = 5;
+
 enum Screen {
     Campaigns,
     Mods,
@@ -42,22 +44,24 @@ struct App {
     screen: Screen,
     campaign: usize,
     selection: usize,
+    mod_lines: u16,
     delete_staged: bool,
     packages: Vec<Package>,
     active: [Option<Installed>; 4],
     show_help: bool,
     refresh_flash_until: Option<Instant>,
     last_error: Option<String>,
-    job: Option<JoinHandle<Result<()>>>,
+    job: Option<JoinHandle<Result<bool>>>,
 }
 
 impl App {
-    fn new(install: PathBuf) -> Self {
+    fn new(install: PathBuf, mod_lines: u16) -> Self {
         let mut app = Self {
             install,
             screen: Screen::Campaigns,
             campaign: 0,
             selection: 0,
+            mod_lines,
             delete_staged: false,
             packages: Vec::new(),
             active: std::array::from_fn(|_| None),
@@ -260,7 +264,7 @@ impl App {
                 }
                 bail!("{}", error.trim());
             }
-            Ok(())
+            Ok(delete)
         }));
         Ok(())
     }
@@ -270,9 +274,13 @@ impl App {
             return;
         }
         let result = self.job.take().unwrap().join();
+        let previous_selection = self.selection;
         self.refresh();
         match result {
-            Ok(Ok(())) => (),
+            Ok(Ok(true)) if self.selection == 0 => {
+                self.selection = previous_selection.min(self.mods().count());
+            }
+            Ok(Ok(_)) => (),
             Ok(Err(error)) => self.last_error = Some(format!("{error:#}")),
             Err(_) => {
                 self.last_error = Some("The campaign operation stopped unexpectedly.".to_owned())
@@ -281,14 +289,15 @@ impl App {
     }
 }
 
-pub fn run(manager: Manager) -> Result<()> {
+pub fn run(manager: Manager, mod_lines: u16) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "The TUI needs an interactive terminal. Run sc2ccm -h for flags."
     );
-    let mut app = App::new(manager.root);
+    let mut app = App::new(manager.root, mod_lines);
     let (_, rows) = size()?;
-    let height = rows.saturating_sub(2).clamp(1, 11);
+    let requested_height = mod_lines.max(DEFAULT_MOD_LINES).saturating_add(6);
+    let height = rows.saturating_sub(2).clamp(1, requested_height);
     enable_raw_mode()?;
     let _mode = TerminalMode;
     let mut terminal = Terminal::with_options(
@@ -358,7 +367,7 @@ mod tests {
     };
     use tempfile::TempDir;
 
-    use super::{App, Screen, view};
+    use super::{App, DEFAULT_MOD_LINES, Screen, view};
     use crate::{campaign::Campaign, manager::Manager};
 
     fn game() -> TempDir {
@@ -396,7 +405,7 @@ mod tests {
     #[test]
     fn help_shows_the_requested_controls_and_styles() {
         let game = game();
-        let mut app = App::new(game.path().to_path_buf());
+        let mut app = App::new(game.path().to_path_buf(), DEFAULT_MOD_LINES);
         app.show_help = true;
         let terminal = render(&app);
         assert_eq!(
@@ -420,7 +429,7 @@ mod tests {
     #[test]
     fn both_lists_wrap_and_moving_cancels_staged_deletion() {
         let game = game();
-        let mut app = App::new(game.path().to_path_buf());
+        let mut app = App::new(game.path().to_path_buf(), DEFAULT_MOD_LINES);
 
         app.move_by(-1);
         assert_eq!(app.campaign(), Campaign::Nco);
@@ -449,7 +458,7 @@ mod tests {
             .unwrap()
             .activate(Path::new("Fixture").as_os_str(), Some(Campaign::Wol))
             .unwrap();
-        let mut app = App::new(game.path().to_path_buf());
+        let mut app = App::new(game.path().to_path_buf(), DEFAULT_MOD_LINES);
 
         let terminal = render(&app);
         let campaign_lines = lines(&terminal);
@@ -464,6 +473,7 @@ mod tests {
 
         app.open_mods();
         let defaults = lines(&render(&app));
+        assert_eq!(defaults[0], "Wings of Liberty");
         assert!(
             defaults
                 .iter()
@@ -488,7 +498,7 @@ mod tests {
     #[test]
     fn staged_deletion_and_latest_error_render_in_red() {
         let game = game();
-        let mut app = App::new(game.path().to_path_buf());
+        let mut app = App::new(game.path().to_path_buf(), DEFAULT_MOD_LINES);
         app.open_mods();
         app.move_by(1);
         app.delete_staged = true;

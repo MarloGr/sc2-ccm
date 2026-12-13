@@ -30,7 +30,7 @@ Library and campaigns:
   -a, --apply <MOD>         Activate a mod by the name shown in --library
                             With --import, import and activate a single package
   -d, --delete <MOD>        Remove a mod's files from the library
-                            Active maps stay installed until you switch or restore
+                            Deleting the active mod restores its default campaign
   -r, --restore [CAMPAIGN]  Restore the original maps for wol, hots, lotv, or nco
                             Omit CAMPAIGN to restore all four campaigns
 
@@ -40,6 +40,8 @@ Listing:
                             for use with --apply and --delete
 
 General:
+      --height <N>          Show up to N rows in the interactive mod list
+                            Includes the Default row (default: 5)
   -h, --help                Show this help
       --version             Show the version
 
@@ -82,6 +84,8 @@ struct Cli {
     source: bool,
     #[arg(short, long)]
     delete: bool,
+    #[arg(long = "height", value_name = "N", default_value_t = tui::DEFAULT_MOD_LINES, value_parser = clap::value_parser!(u16).range(1..))]
+    mod_lines: u16,
     #[arg(long, hide = true)]
     game_dir: Option<PathBuf>,
     #[arg(long, hide = true)]
@@ -175,7 +179,7 @@ impl Cli {
                     "Use a flag with arguments. See sc2ccm -h."
                 );
                 if !self.list && !self.library {
-                    return tui::run(manager);
+                    return tui::run(manager, self.mod_lines);
                 }
             }
         }

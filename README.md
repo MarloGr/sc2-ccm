@@ -11,10 +11,10 @@ Requires `fzf` 0.63.0 or later in `PATH`.
 **Cargo**
 
 ```
-cargo install --locked sc2ccm
+cargo install sc2ccm
 ```
 
-To build from source, use Rust 1.88 or later.
+To build from source, use Rust 1.89 or later.
 
 ## Usage
 

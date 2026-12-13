@@ -203,7 +203,9 @@ fn library_import_is_persistent_and_activation_does_not_consume_the_package() {
     game.ok(&["--apply", "A mod"]);
     game.ok(&["--delete", "A mod"]);
     assert!(!game.ok(&["--library"]).contains("A mod"));
-    assert!(game.at("Maps/Campaign/nova/mission.SC2Map").is_file());
+    assert!(!game.at("Maps/Campaign/nova").exists());
+    assert!(!game.at(".sc2ccm/active-nco").exists());
+    assert!(game.at("Mods/shared.SC2Mod").is_file());
 }
 
 #[test]
