@@ -21,6 +21,8 @@ To build from source, use Rust 1.89 or later.
 Run `sc2ccm` to open the mod manager TUI. Press `?` for controls. Run `sc2ccm -h` for help.
 Mods can be downloaded from the official GGGCCM discord server (https://discord.gg/UCDyZyr6gg).
 
+If the StarCraft II executable is not detected automatically, set it with `sc2ccm --source "/path/to/StarCraft II.exe"`.
+
 ---
 <img width="1056" height="458" alt="image" src="https://github.com/user-attachments/assets/6945c5f0-7ef5-4288-bf89-5e4fea5e9497" />
 
