@@ -1,6 +1,6 @@
 [package]
 name = "sc2ccm"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.89"
 description = "Unofficial Linux implementation of the SC2 Custom Campaign Manager"

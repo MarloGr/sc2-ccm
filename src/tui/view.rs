@@ -184,7 +184,7 @@ fn mods<'a>(lines: &mut Vec<Line<'a>>, app: &'a App, area: Rect) {
             TEXT,
         ));
         if index == app.selection && app.delete_staged {
-            line.spans.insert(0, Span::raw("  "));
+            line.spans.insert(0, Span::raw(" "));
             for span in &mut line.spans {
                 span.style = ON_ERROR;
             }
