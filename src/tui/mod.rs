@@ -506,7 +506,7 @@ mod tests {
 
         let terminal = render(&app);
         let rendered = lines(&terminal);
-        assert_eq!(rendered[2], "  > [ ] Fixture");
+        assert_eq!(rendered[2], " > [ ] Fixture");
         assert_eq!(rendered[6], "Confirm deletion?");
         assert_eq!(rendered[10], "A recoverable error");
         for (x, y) in [(2, 2), (8, 2), (0, 6), (0, 10)] {
